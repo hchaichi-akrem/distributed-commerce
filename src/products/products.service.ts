@@ -1,30 +1,21 @@
+
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { CreateProductDto } from './dto/create-product.dto.js';
 import { UpdateProductDto } from './dto/update-product.dto.js';
+import { PrismaService } from '../prisma/prisma.service.js';
 
 @Injectable()
 export class ProductsService {
-  private products = [
-    {
-      id: 1,
-      name: 'Laptop',
-      price: 2500,
-      stock: 10,
-    },
-    {
-      id: 2,
-      name: 'Mouse',
-      price: 50,
-      stock: 100,
-    },
-  ];
+  constructor(private readonly prisma: PrismaService) {}
 
   findAll() {
-    return this.products;
+    return this.prisma.product.findMany();
   }
 
-  findOne(id: number) {
-    const product = this.products.find((item) => item.id === id);
+  async findOne(id: number) {
+    const product = await this.prisma.product.findUnique({
+      where: { id },
+    });
 
     if (!product) {
       throw new NotFoundException(`Product with ID ${id} not found`);
@@ -34,39 +25,25 @@ export class ProductsService {
   }
 
   create(createProductDto: CreateProductDto) {
-    const product = {
-      id: this.products.length + 1,
-      ...createProductDto,
-    };
-
-    this.products.push(product);
-
-    return product;
+    return this.prisma.product.create({
+      data: createProductDto,
+    });
   }
 
-  update(id: number, updateProductDto: UpdateProductDto) {
-    const product = this.findOne(id);
+  async update(id: number, updateProductDto: UpdateProductDto) {
+    await this.findOne(id);
 
-    if (!product) {
-      throw new NotFoundException(`Product with ID ${id} not found`);
-    }
-
-    Object.assign(product, updateProductDto);
-
-    return product;
+    return this.prisma.product.update({
+      where: { id },
+      data: updateProductDto,
+    });
   }
 
-  remove(id: number) {
-    const productIndex = this.products.findIndex(
-      (product) => product.id === id,
-    );
+  async remove(id: number) {
+    await this.findOne(id);
 
-    if (productIndex === -1) {
-      throw new NotFoundException(`Product with ID ${id} not found`);
-    }
-
-    const [deletedProduct] = this.products.splice(productIndex, 1);
-
-    return deletedProduct;
+    return this.prisma.product.delete({
+      where: { id },
+    });
   }
 }

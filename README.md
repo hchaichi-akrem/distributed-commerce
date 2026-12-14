@@ -33,7 +33,13 @@ $ pnpm install
 
 ## Compile and run the project
 
+Generate the Prisma client after installation or schema changes with
+`pnpm exec prisma generate --config prisma7.config.ts`. The build also generates it.
+
 ```bash
+# build
+$ pnpm run build
+
 # development
 $ pnpm run start
 
