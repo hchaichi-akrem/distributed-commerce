@@ -7,10 +7,12 @@ import {
   Body,
   Delete,
 } from '@nestjs/common';
+import { Query } from '@nestjs/common';
+import { QueryProductsDto } from './dto/query-products.dto.js';
 import { ProductsService } from './products.service.js';
 import { CreateProductDto } from './dto/create-product.dto.js';
 import { UpdateProductDto } from './dto/update-product.dto.js';
-import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiResponse, ApiParam } from '@nestjs/swagger';
 
 @ApiTags('products')
 @Controller('products')
@@ -18,10 +20,10 @@ export class ProductsController {
   constructor(private readonly productsService: ProductsService) {}
 
   @Get()
-  @ApiOperation({ summary: 'Get all products' })
+  @ApiOperation({ summary: 'Get all products with filtering and pagination' })
   @ApiResponse({ status: 200, description: 'Products retrieved successfully' })
-  findAll() {
-    return this.productsService.findAll();
+  findAll(@Query() query: QueryProductsDto) {
+    return this.productsService.findAll(query);
   }
 
   @ApiOperation({ summary: 'Get a product by ID' })
@@ -53,5 +55,14 @@ export class ProductsController {
   @ApiResponse({ status: 404, description: 'Product not found' })
   remove(@Param('id') id: string) {
     return this.productsService.remove(Number(id));
+  }
+
+  @Patch(':id/restore')
+  @ApiOperation({ summary: 'Restore a deleted product' })
+  @ApiParam({ name: 'id', type: Number })
+  @ApiResponse({ status: 200, description: 'Product restored successfully' })
+  @ApiResponse({ status: 404, description: 'Deleted product not found' })
+  restore(@Param('id') id: string) {
+    return this.productsService.restore(Number(id));
   }
 }

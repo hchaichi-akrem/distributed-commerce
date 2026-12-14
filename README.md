@@ -61,7 +61,16 @@ $ pnpm run test:e2e
 
 # test coverage
 $ pnpm run test:cov
+
+# isolated Products HTTP tests and coverage
+$ pnpm exec vitest run --config vitest.config.e2e.ts test/products.e2e-spec.ts
+$ pnpm exec vitest run --config vitest.config.e2e.ts test/products.e2e-spec.ts --coverage
 ```
+
+The HTTP tests replace Prisma with mocks; they do not connect to a database.
+They verify the query sent to Prisma, not PostgreSQL's filtering or ordering.
+Four expected-failure cases document invalid product IDs and null updates; they
+should be converted to ordinary passing tests when those validation gaps are fixed.
 
 ## Deployment
 
