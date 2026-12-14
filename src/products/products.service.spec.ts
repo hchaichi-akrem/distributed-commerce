@@ -24,6 +24,9 @@ describe('ProductsService', () => {
   };
 
   const prisma = {
+    category: {
+      findUnique: vi.fn(),
+    },
     product: {
       findMany: vi.fn(),
       count: vi.fn(),
@@ -84,6 +87,7 @@ describe('ProductsService', () => {
         skip: 5,
         take: 5,
         orderBy: { price: 'asc' },
+        include: { category: true },
       });
 
       expect(prisma.product.count).toHaveBeenCalledWith({ where });
@@ -118,10 +122,11 @@ describe('ProductsService', () => {
     it('should return a product by ID', async () => {
       prisma.product.findFirst.mockResolvedValue(product);
 
-      await expect(service.findOne(1)).resolves.toEqual(product);
+      await expect(service.findOne(1)).resolves.toEqual({ data: product });
 
       expect(prisma.product.findFirst).toHaveBeenCalledWith({
         where: { id: 1, deletedAt: null },
+        include: { category: true },
       });
     });
 
@@ -137,6 +142,7 @@ describe('ProductsService', () => {
   // CREATE
   describe('create', () => {
     it('should create a product', async () => {
+      prisma.category.findUnique.mockResolvedValue({ id: 1 });
       prisma.product.create.mockResolvedValue(product);
 
       const dto = {
@@ -145,12 +151,15 @@ describe('ProductsService', () => {
         sku: 'SHOE-001',
         price: 120,
         stock: 10,
+        categoryId: 1,
       };
 
-      await expect(service.create(dto)).resolves.toEqual(product);
+      await expect(service.create(dto)).resolves.toEqual({ data: product });
 
+      expect(prisma.category.findUnique).toHaveBeenCalledWith({ where: { id: 1 } });
       expect(prisma.product.create).toHaveBeenCalledWith({
         data: dto,
+        include: { category: true },
       });
     });
 
@@ -162,11 +171,25 @@ describe('ProductsService', () => {
         sku: 'SHOE-001',
         price: 150,
         stock: 5,
+        categoryId: 1,
       };
 
       await expect(service.create(dto)).rejects.toBeInstanceOf(
         ConflictException,
       );
+
+      expect(prisma.product.create).not.toHaveBeenCalled();
+    });
+
+    it('should reject a nonexistent category', async () => {
+      prisma.category.findUnique.mockResolvedValue(null);
+
+      await expect(service.create({
+        name: 'Running Shoes',
+        price: 120,
+        stock: 10,
+        categoryId: 999,
+      })).rejects.toBeInstanceOf(NotFoundException);
 
       expect(prisma.product.create).not.toHaveBeenCalled();
     });
@@ -185,11 +208,12 @@ describe('ProductsService', () => {
 
       const result = await service.update(1, dto);
 
-      expect(result.name).toBe('Updated Shoes');
+      expect(result.data.name).toBe('Updated Shoes');
 
       expect(prisma.product.update).toHaveBeenCalledWith({
         where: { id: 1 },
         data: dto,
+        include: { category: true },
       });
     });
 
@@ -225,7 +249,7 @@ describe('ProductsService', () => {
       prisma.product.findFirst.mockResolvedValue(product);
       prisma.product.update.mockResolvedValue(deleted);
 
-      await expect(service.remove(1)).resolves.toEqual(deleted);
+      await expect(service.remove(1)).resolves.toEqual({ data: deleted });
 
       expect(prisma.product.update).toHaveBeenCalledWith({
         where: { id: 1 },

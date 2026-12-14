@@ -1,4 +1,3 @@
-
 import {
   IsString,
   IsNumber,
@@ -35,4 +34,8 @@ export class CreateProductDto {
   @IsOptional()
   @IsBoolean()
   isActive?: boolean;
+
+  @IsInt()
+  @IsPositive()
+  categoryId: number;
 }

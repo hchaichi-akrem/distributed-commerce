@@ -19,6 +19,7 @@ describe('ProductsController', () => {
     name: 'Running Shoes',
     price: 120,
     stock: 10,
+    categoryId: 1,
   };
 
   beforeEach(async () => {
@@ -72,6 +73,7 @@ describe('ProductsController', () => {
         name: 'Running Shoes',
         price: 120,
         stock: 10,
+        categoryId: 1,
       };
 
       service.create.mockResolvedValue(product);

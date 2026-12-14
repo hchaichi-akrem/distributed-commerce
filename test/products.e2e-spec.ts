@@ -25,6 +25,9 @@ describe('Products API (e2e)', () => {
   };
 
   const prismaMock = {
+    category: {
+      findUnique: vi.fn(),
+    },
     product: {
       findMany: vi.fn(),
       count: vi.fn(),
@@ -98,6 +101,7 @@ describe('Products API (e2e)', () => {
         skip: 5,
         take: 5,
         orderBy: { price: 'asc' },
+        include: { category: true },
       });
     });
   });
@@ -110,10 +114,11 @@ describe('Products API (e2e)', () => {
         .get('/products/1')
         .expect(200);
 
-      expect(response.body.id).toBe(1);
-      expect(response.body.name).toBe('Running Shoes');
+      expect(response.body.data.id).toBe(1);
+      expect(response.body.data.name).toBe('Running Shoes');
       expect(prismaMock.product.findFirst).toHaveBeenCalledWith({
         where: { id: 1, deletedAt: null },
+        include: { category: true },
       });
     });
 
@@ -129,6 +134,7 @@ describe('Products API (e2e)', () => {
   describe('POST /products', () => {
     it('should create a product', async () => {
       prismaMock.product.findUnique.mockResolvedValue(null);
+      prismaMock.category.findUnique.mockResolvedValue({ id: 1 });
       prismaMock.product.create.mockResolvedValue(product);
 
       const response = await request(app.getHttpServer())
@@ -139,11 +145,21 @@ describe('Products API (e2e)', () => {
           sku: 'SHOE-001',
           price: 120,
           stock: 10,
+          categoryId: 1,
         })
         .expect(201);
 
-      expect(response.body.name).toBe('Running Shoes');
+      expect(response.body.data.name).toBe('Running Shoes');
       expect(prismaMock.product.create).toHaveBeenCalled();
+    });
+
+    it('should reject a product without a category', async () => {
+      await request(app.getHttpServer())
+        .post('/products')
+        .send({ name: 'Running Shoes', price: 120, stock: 10 })
+        .expect(400);
+
+      expect(prismaMock.product.create).not.toHaveBeenCalled();
     });
 
     it('should reject invalid product data', async () => {
@@ -169,6 +185,7 @@ describe('Products API (e2e)', () => {
           sku: 'SHOE-001',
           price: 150,
           stock: 5,
+          categoryId: 1,
         })
         .expect(409);
 
@@ -190,7 +207,7 @@ describe('Products API (e2e)', () => {
         .send({ name: 'Updated Shoes' })
         .expect(200);
 
-      expect(response.body.name).toBe('Updated Shoes');
+      expect(response.body.data.name).toBe('Updated Shoes');
       expect(prismaMock.product.update).toHaveBeenCalled();
     });
   });
@@ -205,8 +222,8 @@ describe('Products API (e2e)', () => {
         .delete('/products/1')
         .expect(200);
 
-      expect(response.body.id).toBe(1);
-      expect(response.body.deletedAt).toBe(deletedAt.toISOString());
+      expect(response.body.data.id).toBe(1);
+      expect(response.body.data.deletedAt).toBe(deletedAt.toISOString());
       expect(prismaMock.product.update).toHaveBeenCalledWith({
         where: { id: 1 },
         data: { deletedAt: expect.any(Date) },

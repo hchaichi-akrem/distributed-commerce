@@ -16,11 +16,24 @@ describe('Products DTOs', () => {
         price: 120,
         stock: 10,
         isActive: true,
+        categoryId: 1,
       });
 
       const errors = await validate(dto);
 
       expect(errors).toHaveLength(0);
+    });
+
+    it('should require a category on creation', async () => {
+      const dto = plainToInstance(CreateProductDto, {
+        name: 'Running Shoes',
+        price: 120,
+        stock: 10,
+      });
+
+      const errors = await validate(dto);
+
+      expect(errors.some((error) => error.property === 'categoryId')).toBe(true);
     });
 
     it('should reject invalid product data', async () => {

@@ -18,6 +18,7 @@ export class ProductsService {
       isActive,
       minPrice,
       maxPrice,
+      categoryId,
       page = 1,
       limit = 10,
       sortBy = 'createdAt',
@@ -30,6 +31,7 @@ export class ProductsService {
         name: { contains: search, mode: 'insensitive' as const },
       }),
       ...(isActive !== undefined && { isActive }),
+      ...(categoryId !== undefined && { categoryId }),
       ...((minPrice !== undefined || maxPrice !== undefined) && {
         price: {
           ...(minPrice !== undefined && { gte: minPrice }),
@@ -45,6 +47,9 @@ export class ProductsService {
         take: limit,
         orderBy: {
           [sortBy]: order,
+        },
+        include: {
+          category: true,
         },
       }),
       this.prisma.product.count({ where }),
@@ -67,13 +72,18 @@ export class ProductsService {
         id,
         deletedAt: null,
       },
+      include: {
+        category: true,
+      },
     });
 
     if (!product) {
       throw new NotFoundException(`Product with ID ${id} not found`);
     }
 
-    return product;
+    return {
+      data: product,
+    };
   }
 
   async create(createProductDto: CreateProductDto) {
@@ -91,9 +101,28 @@ export class ProductsService {
       }
     }
 
-    return this.prisma.product.create({
-      data: createProductDto,
+    const category = await this.prisma.category.findUnique({
+      where: {
+        id: createProductDto.categoryId,
+      },
     });
+
+    if (!category) {
+      throw new NotFoundException(
+        `Category with ID ${createProductDto.categoryId} not found`,
+      );
+    }
+
+    const product = await this.prisma.product.create({
+      data: createProductDto,
+      include: {
+        category: true,
+      },
+    });
+
+    return {
+      data: product,
+    };
   }
 
   async update(id: number, updateProductDto: UpdateProductDto) {
@@ -113,25 +142,50 @@ export class ProductsService {
       }
     }
 
-    return this.prisma.product.update({
+    if (updateProductDto.categoryId !== undefined) {
+      const category = await this.prisma.category.findUnique({
+        where: {
+          id: updateProductDto.categoryId,
+        },
+      });
+
+      if (!category) {
+        throw new NotFoundException(
+          `Category with ID ${updateProductDto.categoryId} not found`,
+        );
+      }
+    }
+
+    const product = await this.prisma.product.update({
       where: { id },
       data: updateProductDto,
+      include: {
+        category: true,
+      },
     });
+
+    return {
+      data: product,
+    };
   }
 
   async remove(id: number) {
     await this.findOne(id);
 
-    return this.prisma.product.update({
+    const product = await this.prisma.product.update({
       where: { id },
       data: {
         deletedAt: new Date(),
       },
     });
+
+    return {
+      data: product,
+    };
   }
 
   async restore(id: number) {
-    const product = await this.prisma.product.findFirst({
+    const deletedProduct = await this.prisma.product.findFirst({
       where: {
         id,
         deletedAt: {
@@ -140,15 +194,22 @@ export class ProductsService {
       },
     });
 
-    if (!product) {
+    if (!deletedProduct) {
       throw new NotFoundException(`Deleted product with ID ${id} not found`);
     }
 
-    return this.prisma.product.update({
+    const product = await this.prisma.product.update({
       where: { id },
       data: {
         deletedAt: null,
       },
+      include: {
+        category: true,
+      },
     });
+
+    return {
+      data: product,
+    };
   }
 }
