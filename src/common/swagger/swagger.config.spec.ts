@@ -34,6 +34,8 @@ import { UpdateUserStatusDto } from '../../users/dto/update-user-status.dto.js';
 import { CreateOrderDto } from '../../orders/dto/create-order.dto.js';
 import { UpdateOrderStatusDto } from '../../orders/dto/update-order-status.dto.js';
 import { CreatePaymentDto } from '../../payments/dto/create-payment.dto.js';
+import { RestockDto } from '../../inventory/dto/restock.dto.js';
+import { AdjustStockDto } from '../../inventory/dto/adjust-stock.dto.js';
 import { createSwaggerDocument, setupSwagger } from './swagger.config.js';
 
 describe('Swagger document and authentication boundary', () => {
@@ -189,6 +191,8 @@ describe('Swagger document and authentication boundary', () => {
       CreateOrderDto,
       UpdateOrderStatusDto,
       CreatePaymentDto,
+      RestockDto,
+      AdjustStockDto,
     };
     let bodies = 0;
     for (const path of Object.values(document.paths)) {
@@ -214,7 +218,7 @@ describe('Swagger document and authentication boundary', () => {
         ).toEqual([]);
       }
     }
-    expect(bodies).toBe(18);
+    expect(bodies).toBe(20);
     const loginBody = operation('/auth/login', 'post')
       .requestBody as RequestBodyObject;
     expect(loginBody.content['application/json'].example).toEqual({

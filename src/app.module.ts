@@ -11,6 +11,7 @@ import { AuthModule } from './auth/auth.module.js';
 import { RolesGuard } from './auth/guards/roles.guard.js';
 import { OrdersModule } from './orders/orders.module.js';
 import { PaymentsModule } from './payments/payments.module.js';
+import { InventoryModule } from './inventory/inventory.module.js';
 
 @Module({
   imports: [
@@ -21,6 +22,7 @@ import { PaymentsModule } from './payments/payments.module.js';
     AuthModule,
     OrdersModule,
     PaymentsModule,
+    InventoryModule,
   ],
   controllers: [AppController],
   providers: [

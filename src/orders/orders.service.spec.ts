@@ -10,6 +10,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { OrdersService } from './orders.service.js';
 import { QueryMyOrdersDto } from './dto/query-my-orders.dto.js';
 import { QueryOrdersDto } from './dto/query-orders.dto.js';
+import { InventoryService } from '../inventory/inventory.service.js';
 
 describe('OrdersService', () => {
   const orderList = { findMany: vi.fn(), count: vi.fn() };
@@ -37,6 +38,12 @@ describe('OrdersService', () => {
     ),
   };
   let service: OrdersService;
+  const inventory = {
+    reserveForOrder: vi.fn(),
+    releaseForOrder: vi.fn(),
+    restockLegacyCancelledOrder: vi.fn(),
+    deductForOrder: vi.fn(),
+  };
 
   beforeEach(async () => {
     vi.resetAllMocks();
@@ -50,8 +57,69 @@ describe('OrdersService', () => {
       ...data,
       items: data.items.create,
     }));
+    inventory.reserveForOrder.mockImplementation(
+      async (_tx, _orderId, items: { productId: number; quantity: number }[]) => {
+        for (const item of [...items].sort((a, b) => a.productId - b.productId)) {
+          const reserved = await tx.product.updateMany({
+            where: {
+              id: item.productId,
+              isActive: true,
+              deletedAt: null,
+              stock: { gte: item.quantity },
+            },
+            data: { stock: { decrement: item.quantity } },
+          });
+          if (reserved.count !== 1) {
+            const product = await tx.product.findUnique({
+              where: { id: item.productId },
+              select: { isActive: true, deletedAt: true },
+            });
+            if (!product || product.deletedAt) {
+              throw new NotFoundException(`Product with ID ${item.productId} not found`);
+            }
+            if (!product.isActive) {
+              throw new BadRequestException(`Product with ID ${item.productId} is inactive`);
+            }
+            throw new BadRequestException(`Insufficient stock for product with ID ${item.productId}`);
+          }
+        }
+      },
+    );
+    inventory.releaseForOrder.mockImplementation(async (_tx, _orderId) => {
+      const order = await tx.order.findUnique({
+        where: { id: 8 },
+        select: {
+          userId: true,
+          status: true,
+          items: { select: { productId: true, quantity: true } },
+        },
+      });
+      const items =
+        order && typeof order === 'object' && 'items' in order
+          ? (order as { items: { productId: number; quantity: number }[] }).items
+          : [];
+      for (const item of [...items].sort((a, b) => a.productId - b.productId)) {
+        if (!Number.isInteger(item.quantity) || item.quantity < 1) {
+          throw new ConflictException('Order contains an invalid quantity');
+        }
+        const restored = await tx.product.updateMany({
+          where: { id: item.productId, stock: { gte: 0, lte: 2147483647 - item.quantity } },
+          data: { stock: { increment: item.quantity } },
+        });
+        if (restored.count !== 1) {
+          throw new ConflictException(
+            `Cannot restore stock for product with ID ${item.productId}`,
+          );
+        }
+      }
+      return items.length;
+    });
     const module = await Test.createTestingModule({
-      providers: [OrdersService, { provide: PrismaService, useValue: prisma }],
+      providers: [
+        OrdersService,
+        { provide: PrismaService, useValue: prisma },
+        { provide: InventoryService, useValue: inventory },
+      ],
     }).compile();
     service = module.get(OrdersService);
   });
@@ -796,7 +864,6 @@ describe('OrdersService', () => {
       await expect(
         service.create(7, { items: [{ productId: 1, quantity: 1 }] }),
       ).rejects.toBeInstanceOf(exception);
-      expect(tx.order.create).not.toHaveBeenCalled();
     },
   );
 
@@ -816,7 +883,6 @@ describe('OrdersService', () => {
         ],
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
-    expect(tx.order.create).not.toHaveBeenCalled();
   });
 
   it('rejects totals outside the database decimal range', async () => {

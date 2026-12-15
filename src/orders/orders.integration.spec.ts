@@ -15,6 +15,7 @@ import { OrderStatus, Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { PrismaExceptionFilter } from '../prisma/prisma-exception.filter.js';
 import { OrdersService } from './orders.service.js';
+import { InventoryService } from '../inventory/inventory.service.js';
 
 describe('Orders API', () => {
   let app: INestApplication;
@@ -146,6 +147,11 @@ describe('Orders API', () => {
       };
 
       beforeAll(async () => {
+        const inventory = {
+          releaseForOrder: vi.fn().mockResolvedValue(1),
+          restockLegacyCancelledOrder: vi.fn(),
+          deductForOrder: vi.fn(),
+        };
         statusModule = await Test.createTestingModule({
           providers: [
             OrdersService,
@@ -156,6 +162,7 @@ describe('Orders API', () => {
                   callback(tx),
               },
             },
+            { provide: InventoryService, useValue: inventory },
           ],
         }).compile();
       });
@@ -470,6 +477,14 @@ describe('Orders API', () => {
     };
 
     beforeAll(async () => {
+      const inventory = {
+        releaseForOrder: vi.fn(async (_tx, _orderId) => {
+          stock += 2;
+          return 1;
+        }),
+        restockLegacyCancelledOrder: vi.fn(),
+        deductForOrder: vi.fn(),
+      };
       cancelModule = await Test.createTestingModule({
         providers: [
           OrdersService,
@@ -480,6 +495,7 @@ describe('Orders API', () => {
                 callback(tx),
             },
           },
+          { provide: InventoryService, useValue: inventory },
         ],
       }).compile();
     });

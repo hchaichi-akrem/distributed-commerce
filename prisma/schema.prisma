@@ -23,10 +23,76 @@ model Product {
   categoryId  Int
   category    Category @relation(fields: [categoryId], references: [id])
   orderItems  OrderItem[]
+  inventory   Inventory?
+  stockMovements StockMovement[]
+  stockReservations StockReservation[]
 
   @@index([name])
   @@index([isActive])
   @@index([categoryId])
+}
+
+enum StockMovementType {
+  INITIAL
+  RESTOCK
+  RESERVATION
+  RELEASE
+  DEDUCTION
+  ADJUSTMENT
+}
+
+enum StockReservationStatus {
+  RESERVED
+  RELEASED
+  DEDUCTED
+}
+
+model Inventory {
+  id                Int      @id @default(autoincrement())
+  productId         Int      @unique
+  quantity          Int      @default(0)
+  reservedQuantity  Int      @default(0)
+  lowStockThreshold Int      @default(5)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([quantity])
+}
+
+model StockMovement {
+  id          Int               @id @default(autoincrement())
+  productId   Int
+  type        StockMovementType
+  quantity    Int
+  referenceId Int?
+  reason      String?
+  createdBy   Int?
+  createdAt   DateTime          @default(now())
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([productId, createdAt])
+  @@index([type])
+  @@index([referenceId])
+}
+
+model StockReservation {
+  id        Int                    @id @default(autoincrement())
+  orderId   Int
+  productId Int
+  quantity  Int
+  status    StockReservationStatus @default(RESERVED)
+  createdAt DateTime               @default(now())
+  updatedAt DateTime               @updatedAt
+
+  order   Order   @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@unique([orderId, productId])
+  @@index([orderId, status])
+  @@index([productId, status])
 }
 
 model Category {
@@ -127,6 +193,7 @@ model Order {
   items OrderItem[]
   statusHistory OrderStatusHistory[]
   payment Payment?
+  stockReservations StockReservation[]
 
   @@index([userId])
   @@index([status])

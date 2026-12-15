@@ -2,16 +2,21 @@ import {
   Injectable,
   NotFoundException,
   ConflictException,
+  Optional,
 } from '@nestjs/common';
 import { CreateProductDto } from './dto/create-product.dto.js';
 import { UpdateProductDto } from './dto/update-product.dto.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { QueryProductsDto } from './dto/query-products.dto.js';
 import { Prisma } from '../generated/prisma/client.js';
+import { InventoryService } from '../inventory/inventory.service.js';
 
 @Injectable()
 export class ProductsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly inventoryService?: InventoryService,
+  ) {}
 
   async findAll(query: QueryProductsDto) {
     const {
@@ -114,12 +119,26 @@ export class ProductsService {
       );
     }
 
-    const product = await this.prisma.product.create({
-      data: createProductDto,
-      include: {
-        category: true,
-      },
-    });
+    let product;
+    if (this.inventoryService && typeof this.prisma.$transaction === 'function') {
+      product = await this.prisma.$transaction(async (tx) => {
+        const created = await tx.product.create({
+          data: createProductDto,
+          include: { category: true },
+        });
+        await this.inventoryService!.initializeProduct(
+          tx,
+          created.id,
+          createProductDto.stock,
+        );
+        return created;
+      });
+    } else {
+      product = await this.prisma.product.create({
+        data: createProductDto,
+        include: { category: true },
+      });
+    }
 
     return {
       data: product,
@@ -159,18 +178,62 @@ export class ProductsService {
 
     let product;
     try {
-      product = await this.prisma.product.update({
-        where: {
-          id,
-          ...(updateProductDto.stock !== undefined && {
-            stock: currentProduct.stock,
-          }),
-        },
-        data: updateProductDto,
-        include: {
-          category: true,
-        },
-      });
+      if (
+        this.inventoryService &&
+        typeof this.prisma.$transaction === 'function' &&
+        updateProductDto.stock !== undefined
+      ) {
+        const { stock, ...productData } = updateProductDto;
+        product = await this.prisma.$transaction(async (tx) => {
+          await tx.product.update({
+            where: { id },
+            data: productData,
+            include: { category: true },
+          });
+          const inventory = await tx.inventory.findUnique({
+            where: { productId: id },
+            select: { reservedQuantity: true },
+          });
+          if (!inventory) {
+            throw new NotFoundException(
+              `Inventory for product ID ${id} not found`,
+            );
+          }
+          if (stock < 0 || stock > 2147483647 - inventory.reservedQuantity) {
+            throw new ConflictException(
+              'Product stock exceeds the supported inventory range',
+            );
+          }
+          await this.inventoryService!.adjustStockInTransaction(
+            tx,
+            id,
+            stock + inventory.reservedQuantity,
+            'Stock synchronized from product update',
+            null,
+          );
+          return tx.product.findUniqueOrThrow({
+            where: { id },
+            include: { category: true },
+          });
+        });
+      } else if (this.inventoryService) {
+        product = await this.prisma.product.update({
+          where: { id },
+          data: updateProductDto,
+          include: { category: true },
+        });
+      } else {
+        product = await this.prisma.product.update({
+          where: {
+            id,
+            ...(updateProductDto.stock !== undefined && {
+              stock: currentProduct.stock,
+            }),
+          },
+          data: updateProductDto,
+          include: { category: true },
+        });
+      }
     } catch (error) {
       if (
         updateProductDto.stock !== undefined &&

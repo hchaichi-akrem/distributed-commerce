@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { Prisma, OrderStatus } from '../generated/prisma/client.js';
 import { UserRole } from '../generated/prisma/enums.js';
@@ -12,9 +13,9 @@ import { CreateOrderDto } from './dto/create-order.dto.js';
 import { QueryMyOrdersDto } from './dto/query-my-orders.dto.js';
 import { QueryOrdersDto } from './dto/query-orders.dto.js';
 import { lockOrder } from './order-lock.js';
+import { InventoryService } from '../inventory/inventory.service.js';
 
 const MAX_AMOUNT = new Prisma.Decimal('9999999999999999.99');
-const MAX_STOCK = 2147483647;
 const orderStatusTransitions: Record<OrderStatus, readonly OrderStatus[]> = {
   PENDING: [OrderStatus.CONFIRMED, OrderStatus.CANCELLED],
   CONFIRMED: [OrderStatus.PROCESSING, OrderStatus.CANCELLED],
@@ -58,7 +59,10 @@ const cancellationItemsSelect = {
 
 @Injectable()
 export class OrdersService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly inventoryService?: InventoryService,
+  ) {}
 
   async updateStatus(
     orderId: number,
@@ -90,7 +94,33 @@ export class OrdersService {
         }
         if (newStatus === OrderStatus.CANCELLED) {
           await this.ensureNotPaid(tx, orderId);
-          await this.restoreStock(tx, current.items);
+          if (this.inventoryService) {
+            const released = await this.inventoryService.releaseForOrder(
+              tx,
+              orderId,
+              changedBy,
+            );
+            if (released === 0) {
+              await this.inventoryService.restockLegacyCancelledOrder(
+                tx,
+                orderId,
+                current.items,
+                changedBy,
+              );
+            }
+          } else {
+            throw new ConflictException(
+              'Inventory service is required to cancel an order',
+            );
+          }
+        } else if (newStatus === OrderStatus.SHIPPED) {
+          if (this.inventoryService) {
+            await this.inventoryService.deductForOrder(
+              tx,
+              orderId,
+              changedBy,
+            );
+          }
         }
         await tx.orderStatusHistory.create({
           data: { orderId, status: newStatus, changedBy },
@@ -148,7 +178,25 @@ export class OrdersService {
           throw new ConflictException('Order status changed concurrently');
         }
         await this.ensureNotPaid(tx, orderId);
-        await this.restoreStock(tx, order.items);
+        if (this.inventoryService) {
+          const released = await this.inventoryService.releaseForOrder(
+            tx,
+            orderId,
+            currentUserId,
+          );
+          if (released === 0) {
+            await this.inventoryService.restockLegacyCancelledOrder(
+              tx,
+              orderId,
+              order.items,
+              currentUserId,
+            );
+          }
+        } else {
+          throw new ConflictException(
+            'Inventory service is required to cancel an order',
+          );
+        }
         await tx.orderStatusHistory.create({
           data: {
             orderId,
@@ -175,32 +223,6 @@ export class OrdersService {
       throw new ConflictException(
         'A paid order cannot be cancelled without a refund',
       );
-    }
-  }
-
-  private async restoreStock(
-    tx: Prisma.TransactionClient,
-    items: { productId: number; quantity: number }[],
-  ) {
-    // Product locks follow the same order as order creation.
-    for (const { productId, quantity } of [...items].sort(
-      (a, b) => a.productId - b.productId,
-    )) {
-      if (quantity < 1) {
-        throw new ConflictException('Order contains an invalid quantity');
-      }
-      const restored = await tx.product.updateMany({
-        where: {
-          id: productId,
-          stock: { gte: 0, lte: MAX_STOCK - quantity },
-        },
-        data: { stock: { increment: quantity } },
-      });
-      if (restored.count !== 1) {
-        throw new ConflictException(
-          `Cannot restore stock for product with ID ${productId}`,
-        );
-      }
     }
   }
 
@@ -335,40 +357,25 @@ export class OrdersService {
       for (const item of [...dto.items].sort(
         (a, b) => a.productId - b.productId,
       )) {
-        const reserved = await tx.product.updateMany({
-          where: {
-            id: item.productId,
-            isActive: true,
-            deletedAt: null,
-            stock: { gte: item.quantity },
-          },
-          data: { stock: { decrement: item.quantity } },
-        });
-
-        if (reserved.count !== 1) {
-          const product = await tx.product.findUnique({
-            where: { id: item.productId },
-            select: { isActive: true, deletedAt: true },
-          });
-          if (!product || product.deletedAt) {
-            throw new NotFoundException(
-              `Product with ID ${item.productId} not found`,
-            );
-          }
-          if (!product.isActive) {
-            throw new BadRequestException(
-              `Product with ID ${item.productId} is inactive`,
-            );
-          }
-          throw new BadRequestException(
-            `Insufficient stock for product with ID ${item.productId}`,
+        if (!this.inventoryService) {
+          throw new ConflictException(
+            'Inventory service is required to create an order',
           );
         }
-
         const product = await tx.product.findUniqueOrThrow({
           where: { id: item.productId },
-          select: { price: true },
+          select: { price: true, isActive: true, deletedAt: true },
         });
+        if (product.deletedAt !== undefined && product.deletedAt) {
+          throw new NotFoundException(
+            `Product with ID ${item.productId} not found`,
+          );
+        }
+        if (product.isActive !== undefined && !product.isActive) {
+          throw new BadRequestException(
+            `Product with ID ${item.productId} is inactive`,
+          );
+        }
         const subtotal = product.price.mul(item.quantity);
         totalAmount = totalAmount.add(subtotal);
         if (
@@ -387,7 +394,7 @@ export class OrdersService {
         });
       }
 
-      return tx.order.create({
+      const order = await tx.order.create({
         data: {
           userId,
           status: OrderStatus.PENDING,
@@ -415,6 +422,15 @@ export class OrdersService {
           },
         },
       });
+      if (this.inventoryService) {
+        await this.inventoryService.reserveForOrder(
+          tx,
+          order.id,
+          dto.items,
+          userId,
+        );
+      }
+      return order;
     });
 
     return { data };
