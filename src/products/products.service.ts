@@ -7,6 +7,7 @@ import { CreateProductDto } from './dto/create-product.dto.js';
 import { UpdateProductDto } from './dto/update-product.dto.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { QueryProductsDto } from './dto/query-products.dto.js';
+import { Prisma } from '../generated/prisma/client.js';
 
 @Injectable()
 export class ProductsService {
@@ -126,7 +127,7 @@ export class ProductsService {
   }
 
   async update(id: number, updateProductDto: UpdateProductDto) {
-    await this.findOne(id);
+    const { data: currentProduct } = await this.findOne(id);
 
     if (updateProductDto.sku) {
       const existingProduct = await this.prisma.product.findUnique({
@@ -156,13 +157,32 @@ export class ProductsService {
       }
     }
 
-    const product = await this.prisma.product.update({
-      where: { id },
-      data: updateProductDto,
-      include: {
-        category: true,
-      },
-    });
+    let product;
+    try {
+      product = await this.prisma.product.update({
+        where: {
+          id,
+          ...(updateProductDto.stock !== undefined && {
+            stock: currentProduct.stock,
+          }),
+        },
+        data: updateProductDto,
+        include: {
+          category: true,
+        },
+      });
+    } catch (error) {
+      if (
+        updateProductDto.stock !== undefined &&
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2025'
+      ) {
+        throw new ConflictException(
+          'Product stock changed concurrently; reload the product and retry',
+        );
+      }
+      throw error;
+    }
 
     return {
       data: product,

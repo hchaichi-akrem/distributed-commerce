@@ -54,7 +54,7 @@ $ pnpm run start:prod
 
 - Swagger UI: `http://localhost:3000/api/docs`
 - OpenAPI JSON: `http://localhost:3000/api/docs-json`
-- Groups: Authentication, Users, Products, Categories, and the sample Application endpoint.
+- Groups: Authentication, Users, Products, Categories, Orders, and the sample Application endpoint.
 
 `src/common/swagger/swagger.config.ts` owns document metadata, the named HTTP
 Bearer JWT scheme, global security, UI settings, and automatic examples.
@@ -67,7 +67,7 @@ writes require ADMIN.
 Security documentation follows the same method-over-controller `@Public()` and
 `@Roles()` metadata as the existing guards. Protected operations inherit global
 Bearer security; public operations explicitly override it with `security: []`.
-ADMIN requirements and 401/403 responses are added automatically. No guards,
+Role requirements and 401/403 responses are added automatically. No guards,
 authentication behavior, response formats, or exception filters were changed.
 
 **Existing authentication limitation:** `POST /auth/refresh` and
@@ -129,10 +129,93 @@ $ pnpm exec vitest run --config vitest.config.e2e.ts test/products.e2e-spec.ts
 $ pnpm exec vitest run --config vitest.config.e2e.ts test/products.e2e-spec.ts --coverage
 ```
 
+The PostgreSQL orders transaction tests run when `ORDERS_TEST_DATABASE_URL` is
+set. They require permission to create and drop a uniquely named temporary
+schema and apply the existing migrations there; they do not touch application
+tables. Without that variable, those tests are skipped.
+
 The HTTP tests replace Prisma with mocks; they do not connect to a database.
 They verify the query sent to Prisma, not PostgreSQL's filtering or ordering.
 Four expected-failure cases document invalid product IDs and null updates; they
 should be converted to ordinary passing tests when those validation gaps are fixed.
+
+## Orders database foundation
+
+The `add_orders` migration adds orders and order items. `POST /orders` requires
+a CUSTOMER access token and accepts, for example:
+
+```json
+{ "items": [{ "productId": 1, "quantity": 2 }, { "productId": 3, "quantity": 1 }] }
+```
+
+Prices and the customer ID come from the database and access token, not the
+request. Stock is reserved atomically within the order transaction, and each
+unit price is stored as a snapshot. Referenced users, products, and orders cannot
+be hard-deleted while their order records exist; products can still be soft-deleted.
+An admin product update that sets stock returns 409 if stock changes while the
+request is being processed; reload the product before retrying. Stock updates
+are absolute values, so this check cannot detect a stale value read by a client
+before the request began.
+
+Customers can list only their own orders with
+`GET /orders/my-orders?page=1&limit=10&status=PENDING&sortBy=createdAt&order=desc`.
+Status is optional; sorting supports `createdAt` or `totalAmount`. The response
+includes the saved price snapshots and the product's current name and SKU.
+`GET /orders/:id` returns order details to the owning customer or an admin,
+including the customer's basic contact information but no credentials.
+Admins can list all orders using
+`GET /orders?page=1&limit=10&status=PENDING&userId=4&sortBy=createdAt&order=desc`.
+Both filters are optional; sorting supports `createdAt` or `totalAmount`.
+Each list's rows and total are read from one database snapshot; separate page
+requests may still observe different data when orders change.
+
+Admins can update an order with `PATCH /orders/:id/status` and a body such as
+`{ "status": "CONFIRMED" }`. Allowed transitions are PENDING to CONFIRMED or
+CANCELLED, CONFIRMED to PROCESSING or CANCELLED, PROCESSING to SHIPPED, and
+SHIPPED to DELIVERED. DELIVERED and CANCELLED are terminal. Concurrent changes
+detected after reading the status return 409. An admin cancellation through this
+endpoint restores reserved stock.
+
+`PATCH /orders/:id/cancel` allows customers to cancel their own PENDING orders
+and admins to cancel any PENDING or CONFIRMED order. Cancellation and stock
+restoration are atomic; repeated or no-longer-eligible cancellations return
+409. Stock is restored even for inactive or soft-deleted products. Orders
+cancelled before stock restoration was implemented are not changed retroactively.
+
+`GET /orders/:id/history` returns status changes in chronological order to the
+owning customer or an admin. New orders and status changes record their actor
+transactionally. The history migration records one baseline of the current
+status for each existing order, with an unknown actor and the migration time;
+earlier transitions cannot be reconstructed. Apply the migration before
+deploying this version and coordinate deployment so older application instances
+cannot continue making untracked order changes afterward.
+
+## Payments
+
+Customers can initiate one payment per PENDING or CONFIRMED order with
+`POST /payments`, for example `{"orderId":1,"method":"CASH_ON_DELIVERY"}`.
+The amount is the stored order total. Cash on delivery remains PENDING; collection
+is not implemented. `GET /payments/:id` is available to the owning customer or
+an admin.
+
+Card payments are simulated, never charged. To enable them explicitly in a
+development or test environment, set `NODE_ENV=development`,
+`MOCK_PAYMENT_ENABLED=true`, and `MOCK_PAYMENT_RESULT=SUCCEEDED` or `FAILED`.
+Card initiation is unavailable in production or if this configuration is
+missing. A simulated SUCCEEDED payment blocks order cancellation because refunds
+are not implemented. FAILED payments cannot be retried in this version because
+each order has only one payment. Pending COD payments remain pending if their
+order is cancelled. A real gateway needs an asynchronous, idempotent integration;
+the in-transaction mock is not suitable for network calls. Apply the payment
+migration before starting this version, and stop older application instances
+before enabling payments so they cannot bypass paid-order cancellation checks.
+
+Apply migrations and regenerate the Prisma client with:
+
+```powershell
+pnpm exec prisma migrate deploy --config prisma7.config.ts
+pnpm exec prisma generate --config prisma7.config.ts
+```
 
 ## Password management
 

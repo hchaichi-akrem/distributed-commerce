@@ -31,6 +31,9 @@ import { UpdateCategoryDto } from '../../categories/dto/update-category.dto.js';
 import { UpdateUserDto } from '../../users/dto/update-user.dto.js';
 import { ChangeUserRoleDto } from '../../users/dto/change-user-role.dto.js';
 import { UpdateUserStatusDto } from '../../users/dto/update-user-status.dto.js';
+import { CreateOrderDto } from '../../orders/dto/create-order.dto.js';
+import { UpdateOrderStatusDto } from '../../orders/dto/update-order-status.dto.js';
+import { CreatePaymentDto } from '../../payments/dto/create-payment.dto.js';
 import { createSwaggerDocument, setupSwagger } from './swagger.config.js';
 
 describe('Swagger document and authentication boundary', () => {
@@ -183,6 +186,9 @@ describe('Swagger document and authentication boundary', () => {
       UpdateUserDto,
       ChangeUserRoleDto,
       UpdateUserStatusDto,
+      CreateOrderDto,
+      UpdateOrderStatusDto,
+      CreatePaymentDto,
     };
     let bodies = 0;
     for (const path of Object.values(document.paths)) {
@@ -208,7 +214,7 @@ describe('Swagger document and authentication boundary', () => {
         ).toEqual([]);
       }
     }
-    expect(bodies).toBe(15);
+    expect(bodies).toBe(18);
     const loginBody = operation('/auth/login', 'post')
       .requestBody as RequestBodyObject;
     expect(loginBody.content['application/json'].example).toEqual({

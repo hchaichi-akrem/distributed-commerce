@@ -217,6 +217,20 @@ describe('ProductsService', () => {
       });
     });
 
+    it('updates stock when the value has not changed since it was read', async () => {
+      prisma.product.findFirst.mockResolvedValue(product);
+      prisma.product.update.mockResolvedValue({ ...product, stock: 15 });
+
+      await expect(service.update(1, { stock: 15 })).resolves.toEqual({
+        data: { ...product, stock: 15 },
+      });
+      expect(prisma.product.update).toHaveBeenCalledWith({
+        where: { id: 1, stock: 10 },
+        data: { stock: 15 },
+        include: { category: true },
+      });
+    });
+
     it('should throw NotFoundException when product does not exist', async () => {
       prisma.product.findFirst.mockResolvedValue(null);
 

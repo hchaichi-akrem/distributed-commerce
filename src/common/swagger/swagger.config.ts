@@ -79,9 +79,12 @@ function documentErrors(operation: OperationObject, path: string) {
     const message =
       status === 403
         ? 'You do not have permission to access this resource'
-        : status === 503
-          ? 'Password reset delivery is not configured'
-          : error;
+        : status === 503 &&
+            operation.operationId === 'PaymentsController_create'
+          ? 'Simulated card payments are disabled'
+          : status === 503
+            ? 'Password reset delivery is not configured'
+            : error;
     const examples: Record<string, { value: object }> = {
       http: {
         value:
@@ -122,22 +125,49 @@ function documentErrors(operation: OperationObject, path: string) {
       examples.validation = {
         value: {
           message: [
-            field === 'email'
-              ? 'email must be an email'
-              : `${field} must be ${typeof value === 'string' ? 'a string' : typeof value === 'boolean' ? 'a boolean value' : 'an integer number'}`,
+            path === '/orders'
+              ? 'items should not be empty'
+              : field === 'email'
+                ? 'email must be an email'
+                : `${field} must be ${typeof value === 'string' ? 'a string' : typeof value === 'boolean' ? 'a boolean value' : 'an integer number'}`,
           ],
           error,
           statusCode: status,
         },
       };
+      if (
+        [
+          'OrdersController_findOne',
+          'OrdersController_findHistory',
+          'OrdersController_cancelOrder',
+        ].includes(operation.operationId ?? '')
+      ) {
+        examples.validation = {
+          value: {
+            message: 'Validation failed (numeric string is expected)',
+            error,
+            statusCode: status,
+          },
+        };
+      }
       delete examples.http;
     }
     if (status === 404) {
-      const entity = path.startsWith('/products')
-        ? 'Product'
-        : path.startsWith('/categories')
-          ? 'Category'
-          : 'User';
+      const entity = [
+        'OrdersController_findOne',
+        'OrdersController_findHistory',
+        'OrdersController_updateStatus',
+        'OrdersController_cancelOrder',
+        'PaymentsController_create',
+      ].includes(operation.operationId ?? '')
+        ? 'Order'
+        : path.startsWith('/payments')
+          ? 'Payment'
+          : path.startsWith('/products') || path.startsWith('/orders')
+            ? 'Product'
+            : path.startsWith('/categories')
+              ? 'Category'
+              : 'User';
       const message =
         operation.operationId === 'ProductsController_create'
           ? 'Category with ID 1 not found'
@@ -147,13 +177,20 @@ function documentErrors(operation: OperationObject, path: string) {
       examples.http = { value: { message, error, statusCode: status } };
     }
     if (status === 409) {
-      const message = path.startsWith('/auth')
-        ? 'Email already registered'
-        : path.startsWith('/products')
-          ? 'Product with SKU SHOE-001 already exists'
-          : operation.operationId === 'CategoriesController_remove'
-            ? 'Cannot delete category with 1 associated products'
-            : 'Category Footwear already exists';
+      const message =
+        operation.operationId === 'PaymentsController_create'
+          ? 'A payment already exists for this order'
+          : operation.operationId === 'OrdersController_cancelOrder'
+            ? 'Order is no longer cancellable'
+            : operation.operationId === 'OrdersController_updateStatus'
+              ? 'Order status changed concurrently'
+              : path.startsWith('/auth')
+                ? 'Email already registered'
+                : path.startsWith('/products')
+                  ? 'Product with SKU SHOE-001 already exists'
+                  : operation.operationId === 'CategoriesController_remove'
+                    ? 'Cannot delete category with 1 associated products'
+                    : 'Category Footwear already exists';
       examples.http = { value: { message, error, statusCode: status } };
     }
     if ([400, 404, 409, 500].includes(status)) {
@@ -187,7 +224,7 @@ export function createSwaggerDocument(app: INestApplication): OpenAPIObject {
     .setDescription(
       'Modular e-commerce API. Public catalog reads do not require authentication. ' +
         'Log in, copy data.accessToken, and paste only the token into Authorize. ' +
-        'Swagger sends `Authorization: Bearer <token>`. Write operations require ADMIN. ' +
+        'Swagger sends `Authorization: Bearer <token>`. Catalog writes require ADMIN; order creation requires CUSTOMER. ' +
         'Refresh and logout currently require an access JWT as well as the refreshToken body.',
     )
     .setVersion('1.0.0')
@@ -201,6 +238,7 @@ export function createSwaggerDocument(app: INestApplication): OpenAPIObject {
       'Public catalog, filtering and pagination; ADMIN writes',
     )
     .addTag('Categories', 'Public category catalog; ADMIN writes')
+    .addTag('Orders', 'Customer order creation')
     .addTag('Application', 'Application information')
     .addBearerAuth(
       {
