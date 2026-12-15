@@ -6,6 +6,10 @@ import { UsersModule } from '../users/users.module.js';
 import { PrismaModule } from '../prisma/prisma.module.js';
 import { PassportModule } from '@nestjs/passport';
 import { JwtStrategy } from './strategies/jwt.strategy.js';
+import {
+  DevelopmentPasswordResetDelivery,
+  PasswordResetDelivery,
+} from './password-reset-delivery.service.js';
 
 @Module({
   imports: [
@@ -20,6 +24,13 @@ import { JwtStrategy } from './strategies/jwt.strategy.js';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy],
+  providers: [
+    AuthService,
+    JwtStrategy,
+    {
+      provide: PasswordResetDelivery,
+      useClass: DevelopmentPasswordResetDelivery,
+    },
+  ],
 })
 export class AuthModule {}

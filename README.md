@@ -72,6 +72,106 @@ They verify the query sent to Prisma, not PostgreSQL's filtering or ordering.
 Four expected-failure cases document invalid product IDs and null updates; they
 should be converted to ordinary passing tests when those validation gaps are fixed.
 
+## Password management
+
+Apply the additive migration (no data reset), then generate the client:
+
+```powershell
+pnpm exec prisma migrate deploy --config prisma7.config.ts
+pnpm exec prisma generate --config prisma7.config.ts
+```
+
+The existing `DATABASE_URL` and `JWT_SECRET` are still required. No new secrets
+or dependencies are needed. All password operations accept at least 8 characters
+and at most 72 UTF-8 bytes, preventing bcrypt truncation. Confirmation must match.
+
+| Endpoint | Authentication | Success |
+| --- | --- | --- |
+| `PATCH /auth/change-password` | Bearer access token | 200 |
+| `POST /auth/forgot-password` | Public | 200, identical message for unknown/inactive accounts |
+| `POST /auth/reset-password` | Public | 200 |
+
+Change/reset update the password using bcrypt with 12 rounds, revoke all
+unrevoked refresh tokens, and invalidate outstanding reset tokens in one
+transaction. Reset tokens are random 32-byte values, stored only as SHA-256
+hashes, expire after 20 minutes, and are consumed conditionally to prevent reuse.
+Roles and existing auth response contracts are unchanged. Existing access JWTs
+remain valid until their normal 15-minute expiry; clients must log in again to
+obtain refresh tokens.
+
+### Reset delivery configuration
+
+`PasswordResetDelivery` is an injectable provider in `AuthModule`; replace its
+development implementation with a production email delivery adapter before
+enabling production password recovery. Its `ensureConfigured()` method must
+check readiness independently of the email/account; `send()` receives the
+recipient, raw token, and expiry for delivery, never for persistence or logs.
+Production adapters should use their provider's secure delivery facilities and
+must not expose per-recipient delivery results to API callers.
+
+The bundled adapter deliberately rejects **all** forgot-password requests with
+503 unless both development settings below are explicitly enabled. Other auth
+operations are unaffected. It never logs reset tokens in production, even when
+`PASSWORD_RESET_DEV_LOG=true`.
+
+For local development only:
+
+```powershell
+$env:NODE_ENV = 'development'
+$env:PASSWORD_RESET_DEV_LOG = 'true'
+pnpm run start:dev
+```
+
+Request a reset and inspect the server terminal for the one-use token. Use only
+local test accounts; do not capture, forward, or retain these sensitive terminal
+logs. Leave the opt-in unset elsewhere. Tokens are never returned by any API.
+Do not commit `.env` or credentials.
+
+### Bruno requests
+
+Create Bruno variables `baseUrl` (e.g. `http://localhost:3000`), `accessToken`
+(from the existing login response), and `resetToken` (from local delivery or
+the production reset email). Use JSON bodies:
+
+**Change password**: `PATCH {{baseUrl}}/auth/change-password`, Bearer auth
+`{{accessToken}}`.
+
+```json
+{
+  "currentPassword": "Original-password-123",
+  "newPassword": "Changed-password-123",
+  "confirmPassword": "Changed-password-123"
+}
+```
+
+**Forgot password**: `POST {{baseUrl}}/auth/forgot-password`, no auth.
+
+```json
+{ "email": "customer@example.com" }
+```
+
+**Reset password**: `POST {{baseUrl}}/auth/reset-password`, no auth.
+
+```json
+{
+  "token": "{{resetToken}}",
+  "newPassword": "Reset-password-123",
+  "confirmPassword": "Reset-password-123"
+}
+```
+
+Expected change/reset bodies are
+`{"data":{"message":"Password changed successfully"}}` and
+`{"data":{"message":"Password reset successfully"}}`. Forgot always returns
+`{"data":{"message":"If an account with that email exists, password reset instructions will be sent."}}`
+when delivery is configured.
+
+Verify that an unknown email produces the same forgot response, reusing a reset
+token returns 400, an incorrect current password returns 401, and a mismatched or
+invalid new password returns 400. After a successful change/reset, the previous
+password must fail login and prior refresh tokens must fail refresh. The existing
+refresh endpoint's JWT requirement is unchanged.
+
 ## Deployment
 
 When you're ready to deploy your NestJS application to production, there are some key steps you can take to ensure it runs as efficiently as possible. Check out the [deployment documentation](https://docs.nestjs.com/deployment) for more information.

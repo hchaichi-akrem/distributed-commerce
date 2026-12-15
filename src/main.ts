@@ -21,6 +21,7 @@ async function bootstrap() {
     .setTitle('Distributed Commerce API')
     .setDescription('API documentation for Distributed Commerce')
     .setVersion('1.0')
+    .addBearerAuth()
     .build();
 
   const document = SwaggerModule.createDocument(app, config);
