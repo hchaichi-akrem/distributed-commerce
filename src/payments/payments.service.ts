@@ -3,8 +3,11 @@ import {
   ForbiddenException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import {
   OrderStatus,
   PaymentMethod,
@@ -16,6 +19,10 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { lockOrder } from '../orders/order-lock.js';
 import { CreatePaymentDto } from './dto/create-payment.dto.js';
 import { PAYMENT_PROVIDER, type PaymentProvider } from './payment-provider.js';
+import {
+  NOTIFICATION_EVENTS,
+  type PaymentNotificationEvent,
+} from '../notifications/events/notification.events.js';
 
 const paymentSelect = {
   id: true,
@@ -30,9 +37,12 @@ const paymentSelect = {
 
 @Injectable()
 export class PaymentsService {
+  private readonly logger = new Logger(PaymentsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     @Inject(PAYMENT_PROVIDER) private readonly provider: PaymentProvider,
+    @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   async create(userId: number, dto: CreatePaymentDto) {
@@ -91,7 +101,36 @@ export class PaymentsService {
         select: paymentSelect,
       });
     });
+    if (
+      data.status === PaymentStatus.SUCCEEDED ||
+      data.status === PaymentStatus.FAILED
+    ) {
+      await this.emitPaymentEvent({
+        paymentId: data.id,
+        orderId: data.orderId,
+        userId,
+        status: data.status,
+      });
+    }
     return { data };
+  }
+
+  private async emitPaymentEvent(
+    event: PaymentNotificationEvent,
+  ): Promise<void> {
+    if (!this.eventEmitter) return;
+    try {
+      await this.eventEmitter.emitAsync(
+        NOTIFICATION_EVENTS.PAYMENT_PROCESSED,
+        event,
+      );
+    } catch (error: unknown) {
+      this.logger.error(
+        `Payment notification failed for payment ${event.paymentId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
   }
 
   async findOne(id: number, currentUserId: number, role: UserRole) {

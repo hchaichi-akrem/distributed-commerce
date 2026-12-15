@@ -47,8 +47,17 @@ describe.skipIf(!databaseUrl)('OrdersService PostgreSQL transactions', () => {
     }
 
     prisma = new PrismaClient({
-      adapter: new PrismaPg({ connectionString: databaseUrl }, { schema }),
+      adapter: new PrismaPg(
+        { connectionString: databaseUrl, options: `-c search_path=${schema}` },
+        { schema },
+      ),
     });
+    const [context] = await prisma.$queryRaw<Array<{ schema: string }>>`
+      SELECT current_schema() AS schema
+    `;
+    if (context?.schema !== schema) {
+      throw new Error('Refusing to run database tests outside the isolated schema');
+    }
     module = await Test.createTestingModule({
       providers: [
         OrdersService,

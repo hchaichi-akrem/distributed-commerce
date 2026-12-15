@@ -184,7 +184,7 @@ export class ProductsService {
         updateProductDto.stock !== undefined
       ) {
         const { stock, ...productData } = updateProductDto;
-        product = await this.prisma.$transaction(async (tx) => {
+        const updated = await this.prisma.$transaction(async (tx) => {
           await tx.product.update({
             where: { id },
             data: productData,
@@ -204,18 +204,23 @@ export class ProductsService {
               'Product stock exceeds the supported inventory range',
             );
           }
-          await this.inventoryService!.adjustStockInTransaction(
+          const inventoryUpdate = await this.inventoryService!.adjustStockInTransaction(
             tx,
             id,
             stock + inventory.reservedQuantity,
             'Stock synchronized from product update',
             null,
           );
-          return tx.product.findUniqueOrThrow({
-            where: { id },
-            include: { category: true },
-          });
+          return {
+            product: await tx.product.findUniqueOrThrow({
+              where: { id },
+              include: { category: true },
+            }),
+            transition: inventoryUpdate.transition,
+          };
         });
+        product = updated.product;
+        await this.inventoryService.emitLowStockTransitions([updated.transition]);
       } else if (this.inventoryService) {
         product = await this.prisma.product.update({
           where: { id },

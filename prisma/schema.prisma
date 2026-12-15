@@ -127,9 +127,49 @@ model User {
   passwordResetTokens PasswordResetToken[]
   orders Order[]
   orderStatusChanges OrderStatusHistory[] @relation("OrderStatusHistoryActor")
+  notifications Notification[]
+  notificationDeliveries NotificationDelivery[]
 
   @@index([email])
   @@index([role])
+}
+
+enum NotificationType {
+  ORDER_CREATED
+  ORDER_CONFIRMED
+  ORDER_SHIPPED
+  ORDER_DELIVERED
+  ORDER_CANCELLED
+  PAYMENT_SUCCEEDED
+  PAYMENT_FAILED
+  LOW_STOCK
+}
+
+model Notification {
+  id        Int              @id @default(autoincrement())
+  userId    Int
+  type      NotificationType
+  title     String
+  message   String
+  data      Json?
+  isRead    Boolean          @default(false)
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([isRead])
+  @@index([createdAt])
+  @@index([userId, isRead])
+}
+
+model NotificationDelivery {
+  userId   Int
+  eventKey String
+  user     User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, eventKey])
 }
 
 model RefreshToken {

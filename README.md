@@ -130,9 +130,10 @@ $ pnpm exec vitest run --config vitest.config.e2e.ts test/products.e2e-spec.ts -
 ```
 
 The PostgreSQL orders transaction tests run when `ORDERS_TEST_DATABASE_URL` is
-set. They require permission to create and drop a uniquely named temporary
-schema and apply the existing migrations there; they do not touch application
-tables. Without that variable, those tests are skipped.
+set. Notification PostgreSQL tests similarly use `NOTIFICATIONS_TEST_DATABASE_URL`.
+Use a dedicated test database, not an application database. The tests create
+and drop a uniquely named schema and check the raw SQL search path before
+running. Without the respective variable, those tests are skipped.
 
 The HTTP tests replace Prisma with mocks; they do not connect to a database.
 They verify the query sent to Prisma, not PostgreSQL's filtering or ordering.
@@ -216,6 +217,27 @@ Apply migrations and regenerate the Prisma client with:
 pnpm exec prisma migrate deploy --config prisma7.config.ts
 pnpm exec prisma generate --config prisma7.config.ts
 ```
+
+## Notifications
+
+All notification endpoints use the authenticated user's ID, including for
+admins. `GET /notifications` accepts `page`, `limit` (maximum 100), `isRead`,
+`type`, and `order`; `GET /notifications/unread-count` returns the unread count.
+Use `GET /notifications/:id`, `PATCH /notifications/:id/read`,
+`PATCH /notifications/read-all`, `DELETE /notifications/:id`, and
+`DELETE /notifications/read` to manage notifications.
+
+Apply the additive notification delivery migration before deploying this
+version. It backfills event keys from existing notifications and retains keys
+when notifications are deleted, so retries do not recreate them. Stock alerts
+are keyed by the stock movement that crosses the low-stock threshold, allowing
+a new alert after recovery and a subsequent crossing.
+
+Events are emitted in-process after business transactions commit. A crash or
+delivery failure can therefore lose an event; delivery is not guaranteed. A
+transactional outbox and retry worker are needed for reliable delivery. Existing
+low-stock inventory is not backfilled, and events from older application
+instances do not use the delivery ledger.
 
 ## Password management
 

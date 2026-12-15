@@ -12,9 +12,12 @@ import { RolesGuard } from './auth/guards/roles.guard.js';
 import { OrdersModule } from './orders/orders.module.js';
 import { PaymentsModule } from './payments/payments.module.js';
 import { InventoryModule } from './inventory/inventory.module.js';
+import { EventEmitterModule } from '@nestjs/event-emitter';
+import { NotificationsModule } from './notifications/notifications.module.js';
 
 @Module({
   imports: [
+    EventEmitterModule.forRoot(),
     PrismaModule,
     ProductsModule,
     CategoriesModule,
@@ -23,6 +26,7 @@ import { InventoryModule } from './inventory/inventory.module.js';
     OrdersModule,
     PaymentsModule,
     InventoryModule,
+    NotificationsModule,
   ],
   controllers: [AppController],
   providers: [

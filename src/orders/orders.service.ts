@@ -3,9 +3,11 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
   Optional,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma, OrderStatus } from '../generated/prisma/client.js';
 import { UserRole } from '../generated/prisma/enums.js';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -14,6 +16,10 @@ import { QueryMyOrdersDto } from './dto/query-my-orders.dto.js';
 import { QueryOrdersDto } from './dto/query-orders.dto.js';
 import { lockOrder } from './order-lock.js';
 import { InventoryService } from '../inventory/inventory.service.js';
+import {
+  NOTIFICATION_EVENTS,
+  type OrderNotificationEvent,
+} from '../notifications/events/notification.events.js';
 
 const MAX_AMOUNT = new Prisma.Decimal('9999999999999999.99');
 const orderStatusTransitions: Record<OrderStatus, readonly OrderStatus[]> = {
@@ -59,9 +65,12 @@ const cancellationItemsSelect = {
 
 @Injectable()
 export class OrdersService {
+  private readonly logger = new Logger(OrdersService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     @Optional() private readonly inventoryService?: InventoryService,
+    @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   async updateStatus(
@@ -69,6 +78,9 @@ export class OrdersService {
     newStatus: OrderStatus,
     changedBy: number,
   ) {
+    let lowStockTransitions: Awaited<
+      ReturnType<InventoryService['deductForOrder']>
+    > = [];
     const data = await this.prisma.$transaction(
       async (tx) => {
         const current = await tx.order.findUnique({
@@ -115,11 +127,12 @@ export class OrdersService {
           }
         } else if (newStatus === OrderStatus.SHIPPED) {
           if (this.inventoryService) {
-            await this.inventoryService.deductForOrder(
+            const result = await this.inventoryService.deductForOrder(
               tx,
               orderId,
               changedBy,
             );
+            if (Array.isArray(result)) lowStockTransitions = result;
           }
         }
         await tx.orderStatusHistory.create({
@@ -132,6 +145,16 @@ export class OrdersService {
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
     );
+    if (newStatus !== OrderStatus.PROCESSING) {
+      await this.emitOrderEvent({
+        orderId: data.id,
+        userId: data.userId,
+        status: newStatus,
+      });
+    }
+    if (lowStockTransitions.length > 0) {
+      await this.inventoryService?.emitLowStockTransitions(lowStockTransitions);
+    }
     return { data };
   }
 
@@ -211,7 +234,28 @@ export class OrdersService {
       },
       { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
     );
+    await this.emitOrderEvent({
+      orderId: data.id,
+      userId: data.userId,
+      status: 'CANCELLED',
+    });
     return { data };
+  }
+
+  private async emitOrderEvent(event: OrderNotificationEvent): Promise<void> {
+    if (!this.eventEmitter) return;
+    try {
+      await this.eventEmitter.emitAsync(
+        NOTIFICATION_EVENTS.ORDER_STATUS_CHANGED,
+        event,
+      );
+    } catch (error: unknown) {
+      this.logger.error(
+        `Order notification failed for order ${event.orderId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
   }
 
   private async ensureNotPaid(tx: Prisma.TransactionClient, orderId: number) {
@@ -344,6 +388,9 @@ export class OrdersService {
   }
 
   async create(userId: number, dto: CreateOrderDto) {
+    let lowStockTransitions: Awaited<
+      ReturnType<InventoryService['reserveForOrder']>
+    > = [];
     const data = await this.prisma.$transaction(async (tx) => {
       let totalAmount = new Prisma.Decimal(0);
       const items: {
@@ -423,16 +470,25 @@ export class OrdersService {
         },
       });
       if (this.inventoryService) {
-        await this.inventoryService.reserveForOrder(
+        const result = await this.inventoryService.reserveForOrder(
           tx,
           order.id,
           dto.items,
           userId,
         );
+        if (Array.isArray(result)) lowStockTransitions = result;
       }
       return order;
     });
 
+    await this.emitOrderEvent({
+      orderId: data.id,
+      userId: data.userId,
+      status: 'PENDING',
+    });
+    if (lowStockTransitions.length > 0) {
+      await this.inventoryService?.emitLowStockTransitions(lowStockTransitions);
+    }
     return { data };
   }
 }

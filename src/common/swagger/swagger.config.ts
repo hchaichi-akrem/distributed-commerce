@@ -161,7 +161,9 @@ function documentErrors(operation: OperationObject, path: string) {
         'PaymentsController_create',
       ].includes(operation.operationId ?? '')
         ? 'Order'
-        : path.startsWith('/payments')
+        : path.startsWith('/notifications')
+          ? 'Notification'
+          : path.startsWith('/payments')
           ? 'Payment'
           : path.startsWith('/products') || path.startsWith('/orders')
             ? 'Product'
