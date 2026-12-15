@@ -28,6 +28,9 @@ import { CreateProductDto } from '../../products/dto/create-product.dto.js';
 import { UpdateProductDto } from '../../products/dto/update-product.dto.js';
 import { CreateCategoryDto } from '../../categories/dto/create-category.dto.js';
 import { UpdateCategoryDto } from '../../categories/dto/update-category.dto.js';
+import { UpdateUserDto } from '../../users/dto/update-user.dto.js';
+import { ChangeUserRoleDto } from '../../users/dto/change-user-role.dto.js';
+import { UpdateUserStatusDto } from '../../users/dto/update-user-status.dto.js';
 import { createSwaggerDocument, setupSwagger } from './swagger.config.js';
 
 describe('Swagger document and authentication boundary', () => {
@@ -45,12 +48,23 @@ describe('Swagger document and authentication boundary', () => {
     create: vi.fn().mockResolvedValue(product),
   };
   const auth = { login: vi.fn() };
+  const prismaMock = {
+    user: {
+      findUnique: vi.fn((args: { where: { id: number } }) => ({
+        id: args.where.id,
+        email:
+          args.where.id === 2 ? 'admin@example.com' : 'customer@example.com',
+        role: args.where.id === 2 ? 'ADMIN' : 'CUSTOMER',
+        isActive: true,
+      })),
+    },
+  };
 
   beforeAll(async () => {
     vi.stubEnv('JWT_SECRET', 'swagger-test-only-secret');
     const module = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(PrismaService)
-      .useValue({})
+      .useValue(prismaMock)
       .overrideProvider(AuthService)
       .useValue(auth)
       .overrideProvider(ProductsService)
@@ -65,6 +79,10 @@ describe('Swagger document and authentication boundary', () => {
         findOne: vi
           .fn()
           .mockResolvedValue({ data: { id: 1, role: 'CUSTOMER' } }),
+        findProfile: vi
+          .fn()
+          .mockResolvedValue({ data: { id: 1, role: 'CUSTOMER' } }),
+        updateOwnProfile: vi.fn().mockResolvedValue({ data: { id: 1 } }),
       })
       .compile();
     app = module.createNestApplication();
@@ -162,6 +180,9 @@ describe('Swagger document and authentication boundary', () => {
       UpdateProductDto,
       CreateCategoryDto,
       UpdateCategoryDto,
+      UpdateUserDto,
+      ChangeUserRoleDto,
+      UpdateUserStatusDto,
     };
     let bodies = 0;
     for (const path of Object.values(document.paths)) {
@@ -187,7 +208,7 @@ describe('Swagger document and authentication boundary', () => {
         ).toEqual([]);
       }
     }
-    expect(bodies).toBe(11);
+    expect(bodies).toBe(15);
     const loginBody = operation('/auth/login', 'post')
       .requestBody as RequestBodyObject;
     expect(loginBody.content['application/json'].example).toEqual({

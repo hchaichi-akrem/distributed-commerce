@@ -38,7 +38,16 @@ describe('AuthController', () => {
       vi.stubEnv('JWT_SECRET', 'password-management-http-test-secret');
       const module = await Test.createTestingModule({ imports: [AppModule] })
         .overrideProvider(PrismaService)
-        .useValue({})
+        .useValue({
+          user: {
+            findUnique: vi.fn((args: { where: { id: number } }) => ({
+              id: args.where.id,
+              email: 'customer@example.com',
+              role: 'CUSTOMER',
+              isActive: true,
+            })),
+          },
+        })
         .overrideProvider(AuthService)
         .useValue(auth)
         .compile();

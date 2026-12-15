@@ -1,9 +1,6 @@
-
 import { Test, TestingModule } from '@nestjs/testing';
-import {
-  INestApplication,
-  ValidationPipe,
-} from '@nestjs/common';
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
 
@@ -13,6 +10,7 @@ import { PrismaExceptionFilter } from '../src/prisma/prisma-exception.filter.js'
 
 describe('Products API (e2e)', () => {
   let app: INestApplication<App>;
+  let adminToken: string;
 
   const product = {
     id: 1,
@@ -25,6 +23,9 @@ describe('Products API (e2e)', () => {
   };
 
   const prismaMock = {
+    user: {
+      findUnique: vi.fn(),
+    },
     category: {
       findUnique: vi.fn(),
     },
@@ -41,6 +42,15 @@ describe('Products API (e2e)', () => {
 
   beforeEach(async () => {
     vi.resetAllMocks();
+    vi.stubEnv('JWT_SECRET', 'products-e2e-test-secret');
+    prismaMock.user.findUnique.mockImplementation(
+      (args: { where: { id: number } }) => ({
+        id: args.where.id,
+        email: 'admin@example.com',
+        role: 'ADMIN',
+        isActive: true,
+      }),
+    );
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
@@ -61,10 +71,17 @@ describe('Products API (e2e)', () => {
     app.useGlobalFilters(new PrismaExceptionFilter());
 
     await app.init();
+    adminToken = await moduleFixture
+      .get(JwtService)
+      .signAsync(
+        { sub: 1, email: 'admin@example.com', role: 'ADMIN' },
+        { secret: process.env.JWT_SECRET },
+      );
   });
 
   afterEach(async () => {
     await app.close();
+    vi.unstubAllEnvs();
   });
 
   describe('GET /products', () => {
@@ -125,9 +142,7 @@ describe('Products API (e2e)', () => {
     it('should return 404 when product does not exist', async () => {
       prismaMock.product.findFirst.mockResolvedValue(null);
 
-      await request(app.getHttpServer())
-        .get('/products/999')
-        .expect(404);
+      await request(app.getHttpServer()).get('/products/999').expect(404);
     });
   });
 
@@ -139,6 +154,7 @@ describe('Products API (e2e)', () => {
 
       const response = await request(app.getHttpServer())
         .post('/products')
+        .auth(adminToken, { type: 'bearer' })
         .send({
           name: 'Running Shoes',
           description: 'Sport shoes',
@@ -156,6 +172,7 @@ describe('Products API (e2e)', () => {
     it('should reject a product without a category', async () => {
       await request(app.getHttpServer())
         .post('/products')
+        .auth(adminToken, { type: 'bearer' })
         .send({ name: 'Running Shoes', price: 120, stock: 10 })
         .expect(400);
 
@@ -165,6 +182,7 @@ describe('Products API (e2e)', () => {
     it('should reject invalid product data', async () => {
       await request(app.getHttpServer())
         .post('/products')
+        .auth(adminToken, { type: 'bearer' })
         .send({
           name: 123,
           price: 'invalid',
@@ -180,6 +198,7 @@ describe('Products API (e2e)', () => {
 
       const response = await request(app.getHttpServer())
         .post('/products')
+        .auth(adminToken, { type: 'bearer' })
         .send({
           name: 'Another Shoe',
           sku: 'SHOE-001',
@@ -204,6 +223,7 @@ describe('Products API (e2e)', () => {
 
       const response = await request(app.getHttpServer())
         .patch('/products/1')
+        .auth(adminToken, { type: 'bearer' })
         .send({ name: 'Updated Shoes' })
         .expect(200);
 
@@ -220,6 +240,7 @@ describe('Products API (e2e)', () => {
 
       const response = await request(app.getHttpServer())
         .delete('/products/1')
+        .auth(adminToken, { type: 'bearer' })
         .expect(200);
 
       expect(response.body.data.id).toBe(1);

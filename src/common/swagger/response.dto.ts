@@ -77,6 +77,15 @@ export class UserResponseDto {
   createdAt: string;
 }
 
+export class UserDetailsResponseDto extends UserResponseDto {
+  @ApiProperty({
+    type: String,
+    format: 'date-time',
+    example: '2026-01-01T12:00:00.000Z',
+  })
+  updatedAt: string;
+}
+
 export class CategoryResponseDto {
   @ApiProperty({ type: 'integer', example: 1 })
   id: number;
