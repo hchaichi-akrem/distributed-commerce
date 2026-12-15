@@ -6,7 +6,16 @@ import {
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiOperation, ApiResponse } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
+import {
+  ApiDataResponse,
+  ApiStandardResponses,
+} from '../common/decorators/api-response.decorator.js';
+import {
+  AuthenticationResponseDto,
+  MessageResponseDto,
+  UserResponseDto,
+} from '../common/swagger/response.dto.js';
 import { Req } from '@nestjs/common';
 import type { Request } from 'express';
 import { AuthService } from './auth.service.js';
@@ -26,6 +35,7 @@ interface AuthenticatedRequest extends Request {
   };
 }
 
+@ApiTags('Authentication')
 @Controller('auth')
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
@@ -33,6 +43,12 @@ export class AuthController {
   @Public()
   @Post('register')
   @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({ summary: 'Register a customer account' })
+  @ApiDataResponse(UserResponseDto, {
+    status: 201,
+    description: 'Customer account created',
+  })
+  @ApiStandardResponses(409)
   register(@Body() registerDto: RegisterDto) {
     return this.authService.register(registerDto);
   }
@@ -40,15 +56,19 @@ export class AuthController {
   @Public()
   @Post('login')
   @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Log in and issue access and refresh tokens' })
+  @ApiDataResponse(AuthenticationResponseDto)
+  @ApiStandardResponses(401)
   login(@Body() loginDto: LoginDto) {
     return this.authService.login(loginDto);
   }
 
   @Patch('change-password')
   @HttpCode(HttpStatus.OK)
-  @ApiBearerAuth()
   @ApiOperation({ summary: 'Change password and revoke all refresh tokens' })
-  @ApiResponse({ status: 200, description: 'Password changed successfully' })
+  @ApiDataResponse(MessageResponseDto, {
+    example: { data: { message: 'Password changed successfully' } },
+  })
   @ApiResponse({
     status: 400,
     description: 'Invalid password, confirmation mismatch, or password reuse',
@@ -68,9 +88,14 @@ export class AuthController {
   @Post('forgot-password')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Request password reset instructions' })
-  @ApiResponse({
-    status: 200,
+  @ApiDataResponse(MessageResponseDto, {
     description: 'Same generic response for existing and nonexistent accounts',
+    example: {
+      data: {
+        message:
+          'If an account with that email exists, password reset instructions will be sent.',
+      },
+    },
   })
   @ApiResponse({ status: 400, description: 'Invalid email' })
   @ApiResponse({
@@ -85,7 +110,9 @@ export class AuthController {
   @Post('reset-password')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Reset password using a one-use reset token' })
-  @ApiResponse({ status: 200, description: 'Password reset successfully' })
+  @ApiDataResponse(MessageResponseDto, {
+    example: { data: { message: 'Password reset successfully' } },
+  })
   @ApiResponse({
     status: 400,
     description:
@@ -97,11 +124,12 @@ export class AuthController {
 
   @Post('refresh')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Refresh access token' })
-  @ApiResponse({
-    status: 200,
-    description: 'Access token refreshed successfully',
+  @ApiOperation({
+    summary: 'Rotate refresh token and issue an access token',
+    description:
+      'Currently requires an access JWT in addition to the refresh token body.',
   })
+  @ApiDataResponse(AuthenticationResponseDto)
   @ApiResponse({ status: 401, description: 'Invalid refresh token' })
   refresh(@Body() dto: RefreshTokenDto) {
     return this.authService.refresh(dto.refreshToken);
@@ -109,18 +137,22 @@ export class AuthController {
 
   @Post('logout')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Logout and revoke refresh token' })
-  @ApiResponse({ status: 200, description: 'Logged out successfully' })
+  @ApiOperation({
+    summary: 'Log out and revoke a refresh token',
+    description: 'Currently requires an access JWT. Revocation is idempotent.',
+  })
+  @ApiDataResponse(MessageResponseDto, {
+    example: { data: { message: 'Logged out successfully' } },
+  })
   logout(@Body() dto: RefreshTokenDto) {
     return this.authService.logout(dto.refreshToken);
   }
 
   @Post('logout-all')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Logout from all devices' })
-  @ApiResponse({
-    status: 200,
-    description: 'Logged out from all devices successfully',
+  @ApiOperation({ summary: 'Log out from all devices' })
+  @ApiDataResponse(MessageResponseDto, {
+    example: { data: { message: 'Logged out from all devices successfully' } },
   })
   logoutAll(@Req() req: AuthenticatedRequest) {
     const userId = Number(req.user?.userId);

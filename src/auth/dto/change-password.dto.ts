@@ -6,6 +6,8 @@ export class ChangePasswordDto extends NewPasswordDto {
   @ApiProperty({
     minLength: 8,
     maxLength: 72,
+    type: String,
+    example: 'Password123!',
     description: 'Current password, at most 72 UTF-8 bytes',
     writeOnly: true,
   })

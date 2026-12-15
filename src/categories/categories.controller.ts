@@ -9,7 +9,15 @@ import {
 } from '@nestjs/common';
 import { Roles } from '../auth/decorators/roles.decorator.js';
 
-import { ApiTags, ApiOperation, ApiParam, ApiResponse } from '@nestjs/swagger';
+import { ApiTags, ApiOperation, ApiParam } from '@nestjs/swagger';
+import {
+  ApiDataResponse,
+  ApiStandardResponses,
+} from '../common/decorators/api-response.decorator.js';
+import {
+  CategoryResponseDto,
+  CategoryWithCountResponseDto,
+} from '../common/swagger/response.dto.js';
 
 import { CategoriesService } from './categories.service.js';
 import { CreateCategoryDto } from './dto/create-category.dto.js';
@@ -24,6 +32,7 @@ export class CategoriesController {
   @Public()
   @Get()
   @ApiOperation({ summary: 'Get all categories' })
+  @ApiDataResponse(CategoryWithCountResponseDto, { array: true })
   findAll() {
     return this.categoriesService.findAll();
   }
@@ -32,6 +41,8 @@ export class CategoriesController {
   @Get(':id')
   @ApiOperation({ summary: 'Get category by ID' })
   @ApiParam({ name: 'id', type: Number })
+  @ApiDataResponse(CategoryWithCountResponseDto)
+  @ApiStandardResponses(404)
   findOne(@Param('id') id: string) {
     return this.categoriesService.findOne(Number(id));
   }
@@ -39,8 +50,8 @@ export class CategoriesController {
   @Roles('ADMIN')
   @Post()
   @ApiOperation({ summary: 'Create a category' })
-  @ApiResponse({ status: 201, description: 'Category created successfully' })
-  @ApiResponse({ status: 409, description: 'Category already exists' })
+  @ApiDataResponse(CategoryResponseDto, { status: 201 })
+  @ApiStandardResponses(409)
   create(@Body() createCategoryDto: CreateCategoryDto) {
     return this.categoriesService.create(createCategoryDto);
   }
@@ -49,6 +60,8 @@ export class CategoriesController {
   @Patch(':id')
   @ApiOperation({ summary: 'Update a category' })
   @ApiParam({ name: 'id', type: Number })
+  @ApiDataResponse(CategoryResponseDto)
+  @ApiStandardResponses(404, 409)
   update(
     @Param('id') id: string,
     @Body() updateCategoryDto: UpdateCategoryDto,
@@ -59,8 +72,8 @@ export class CategoriesController {
   @Roles('ADMIN')
   @Delete(':id')
   @ApiOperation({ summary: 'Delete a category' })
-  @ApiResponse({ status: 200, description: 'Category deleted successfully' })
-  @ApiResponse({ status: 404, description: 'Category not found' })
+  @ApiDataResponse(CategoryResponseDto)
+  @ApiStandardResponses(404, 409)
   @ApiParam({ name: 'id', type: Number })
   remove(@Param('id') id: string) {
     return this.categoriesService.remove(Number(id));

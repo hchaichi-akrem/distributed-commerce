@@ -50,6 +50,68 @@ $ pnpm run start:dev
 $ pnpm run start:prod
 ```
 
+## Swagger / OpenAPI
+
+- Swagger UI: `http://localhost:3000/api/docs`
+- OpenAPI JSON: `http://localhost:3000/api/docs-json`
+- Groups: Authentication, Users, Products, Categories, and the sample Application endpoint.
+
+`src/common/swagger/swagger.config.ts` owns document metadata, the named HTTP
+Bearer JWT scheme, global security, UI settings, and automatic examples.
+Authorization persists in the browser; use **Logout** in Authorize on shared
+machines. Log in, copy `data.accessToken`, click **Authorize**, and paste only
+the token (no quotes and no `Bearer` prefix). Swagger adds the header itself.
+Then call `GET /users/me`. Catalog reads remain public, and product/category
+writes require ADMIN.
+
+Security documentation follows the same method-over-controller `@Public()` and
+`@Roles()` metadata as the existing guards. Protected operations inherit global
+Bearer security; public operations explicitly override it with `security: []`.
+ADMIN requirements and 401/403 responses are added automatically. No guards,
+authentication behavior, response formats, or exception filters were changed.
+
+**Existing authentication limitation:** `POST /auth/refresh` and
+`POST /auth/logout` lack `@Public()` and therefore require an access JWT **and**
+a `refreshToken` request body. They are deliberately documented as protected,
+not falsely advertised as public. Making them public requires a separate,
+explicit authentication behavior change. Register, login, forgot-password,
+reset-password, and product/category reads are public.
+
+### Adding or changing an endpoint
+
+1. Use the existing `@Public()`/`@Roles()` decorators for runtime access policy.
+2. Add a group with `@ApiTags()` and a concise `@ApiOperation()` summary.
+3. Describe request DTO fields with `@ApiProperty()`/`@ApiPropertyOptional()`
+   and meaningful, non-sensitive examples. Keep validation in class-validator:
+   the Nest Swagger CLI plugin reflects supported constraints automatically.
+   Specify unsupported rules explicitly (for example, UTF-8 byte limits), and
+   override the plugin's integer-oriented `IsPositive` mapping for fractional
+   prices with `minimum: 0, exclusiveMinimum: true`.
+4. Use Swagger's `PartialType()` for update DTOs so validation and documentation
+   both inherit the optional fields.
+5. Add `@ApiDataResponse(Model, { status, array, paginated })` for the actual
+   response contract. The helper documents `{ data }` and `{ data, meta }`
+   without changing serialization. Message responses can override the example.
+6. Add `@ApiStandardResponses(404, 409)` only for applicable domain errors, or
+   native `@ApiResponse()` for more specific descriptions/contracts. Body/query
+   validation errors and JWT/role errors are supplied centrally.
+
+Request and response examples are assembled from DTO schema examples, including
+nested models and arrays. Response models match service selections: user
+responses exclude passwords and token hashes; Prisma Decimal prices are JSON
+strings; category counts occur on reads, category relations on product reads/
+writes (except soft deletion), and product deletion includes its deletion time.
+The existing Prisma filter's errors include `timestamp` and `path`; ordinary
+Nest errors do not. Both are documented, including validation message arrays.
+There is no 422 response because this application uses 400 for validation.
+
+Run `pnpm run build` to apply the Swagger CLI plugin, then `pnpm test`.
+`src/common/swagger/swagger.config.spec.ts` verifies generated OpenAPI, every
+body example, response examples, UI/JSON routes, public reads, JWT headers, and
+CUSTOMER-versus-ADMIN access with isolated service fixtures (no database writes).
+Domain-specific response models, examples and nonstandard errors still need
+updating when their runtime contracts change.
+
 ## Run tests
 
 ```bash
