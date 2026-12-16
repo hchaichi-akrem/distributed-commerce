@@ -143,6 +143,11 @@ describe('Orders API', () => {
           findUniqueOrThrow: vi.fn(),
         },
         orderStatusHistory: { create: vi.fn() },
+        shipment: {
+          findUnique: vi.fn().mockResolvedValue(null),
+          updateMany: vi.fn(),
+        },
+        shipmentStatusHistory: { create: vi.fn() },
         payment: { findUnique: vi.fn() },
       };
 
@@ -473,6 +478,11 @@ describe('Orders API', () => {
       },
       product: { updateMany: vi.fn() },
       orderStatusHistory: { create: vi.fn() },
+      shipment: {
+        findUnique: vi.fn().mockResolvedValue(null),
+        updateMany: vi.fn(),
+      },
+      shipmentStatusHistory: { create: vi.fn() },
       payment: { findUnique: vi.fn() },
     };
 

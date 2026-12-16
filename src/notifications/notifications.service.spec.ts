@@ -24,6 +24,10 @@ describe('NotificationsService', () => {
     },
     $transaction: vi.fn(),
   };
+  const notificationTx = {
+    notificationDelivery: { createMany: vi.fn() },
+    notification: { create: vi.fn() },
+  };
 
   beforeEach(async () => {
     vi.clearAllMocks();
@@ -54,6 +58,44 @@ describe('NotificationsService', () => {
     });
 
     expect(result.data?.id).toBe(1);
+  });
+
+  it('deduplicates shipment notifications by transition history, not repeated status', async () => {
+    prisma.user.findUnique.mockResolvedValue({ id: 42 });
+    prisma.$transaction.mockImplementation(
+      async (callback: (tx: typeof notificationTx) => unknown) =>
+        callback(notificationTx),
+    );
+    notificationTx.notificationDelivery.createMany.mockResolvedValue({
+      count: 1,
+    });
+    notificationTx.notification.create.mockResolvedValue({ id: 1 });
+
+    await service.handleShipmentEvent({
+      shipmentId: 7,
+      historyId: 100,
+      orderId: 8,
+      userId: 42,
+      status: 'IN_TRANSIT',
+      trackingNumber: 'SHP-0123456789ABCDEF',
+    });
+    await service.handleShipmentEvent({
+      shipmentId: 7,
+      historyId: 102,
+      orderId: 8,
+      userId: 42,
+      status: 'IN_TRANSIT',
+      trackingNumber: 'SHP-0123456789ABCDEF',
+    });
+
+    expect(notificationTx.notificationDelivery.createMany).toHaveBeenNthCalledWith(
+      1,
+      { data: [{ userId: 42, eventKey: 'shipment:7:history:100' }], skipDuplicates: true },
+    );
+    expect(notificationTx.notificationDelivery.createMany).toHaveBeenNthCalledWith(
+      2,
+      { data: [{ userId: 42, eventKey: 'shipment:7:history:102' }], skipDuplicates: true },
+    );
   });
 
   it('rejects notification creation for a missing user', async () => {

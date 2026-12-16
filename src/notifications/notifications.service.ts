@@ -19,6 +19,7 @@ import {
   type LowStockNotificationEvent,
   type OrderNotificationEvent,
   type PaymentNotificationEvent,
+  type ShipmentNotificationEvent,
 } from './events/notification.events.js';
 
 @Injectable()
@@ -227,6 +228,38 @@ export class NotificationsService implements OnModuleInit {
       message: `Order #${event.orderId} is ${statusLabel.toLowerCase()}.`,
       data: { orderId: event.orderId, status: event.status },
       eventKey: `order:${event.orderId}:${event.status}`,
+    });
+  }
+
+  @OnEvent(NOTIFICATION_EVENTS.SHIPMENT_STATUS_CHANGED)
+  async handleShipmentEvent(event: ShipmentNotificationEvent) {
+    const typeByStatus: Partial<
+      Record<ShipmentNotificationEvent['status'], NotificationType>
+    > = {
+      PENDING: NotificationType.SHIPMENT_CREATED,
+      SHIPPED: NotificationType.SHIPMENT_SHIPPED,
+      IN_TRANSIT: NotificationType.SHIPMENT_IN_TRANSIT,
+      OUT_FOR_DELIVERY: NotificationType.SHIPMENT_OUT_FOR_DELIVERY,
+      DELIVERED: NotificationType.SHIPMENT_DELIVERED,
+      FAILED: NotificationType.SHIPMENT_FAILED,
+      RETURNED: NotificationType.SHIPMENT_RETURNED,
+      CANCELLED: NotificationType.SHIPMENT_CANCELLED,
+    };
+    const type = typeByStatus[event.status];
+    if (!type) return;
+    const label =
+      event.status.charAt(0) + event.status.slice(1).toLowerCase().replaceAll('_', ' ');
+    await this.createNotificationSafely(event.userId, {
+      type,
+      title: `Shipment ${label}`,
+      message: `Shipment ${event.trackingNumber} for order #${event.orderId} is ${label.toLowerCase()}.`,
+      data: {
+        shipmentId: event.shipmentId,
+        orderId: event.orderId,
+        status: event.status,
+        trackingNumber: event.trackingNumber,
+      },
+      eventKey: `shipment:${event.shipmentId}:history:${event.historyId}`,
     });
   }
 

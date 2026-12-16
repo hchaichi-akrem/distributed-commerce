@@ -127,6 +127,7 @@ model User {
   passwordResetTokens PasswordResetToken[]
   orders Order[]
   orderStatusChanges OrderStatusHistory[] @relation("OrderStatusHistoryActor")
+  shipmentStatusChanges ShipmentStatusHistory[] @relation("ShipmentStatusHistoryActor")
   notifications Notification[]
   notificationDeliveries NotificationDelivery[]
 
@@ -143,6 +144,14 @@ enum NotificationType {
   PAYMENT_SUCCEEDED
   PAYMENT_FAILED
   LOW_STOCK
+  SHIPMENT_CREATED
+  SHIPMENT_SHIPPED
+  SHIPMENT_IN_TRANSIT
+  SHIPMENT_OUT_FOR_DELIVERY
+  SHIPMENT_DELIVERED
+  SHIPMENT_FAILED
+  SHIPMENT_RETURNED
+  SHIPMENT_CANCELLED
 }
 
 model Notification {
@@ -234,6 +243,7 @@ model Order {
   statusHistory OrderStatusHistory[]
   payment Payment?
   stockReservations StockReservation[]
+  shipment Shipment?
 
   @@index([userId])
   @@index([status])
@@ -281,5 +291,55 @@ model OrderStatusHistory {
   changedByUser User? @relation("OrderStatusHistoryActor", fields: [changedBy], references: [id], onDelete: SetNull)
 
   @@index([orderId])
+  @@index([changedBy])
+}
+
+enum ShipmentStatus {
+  PENDING
+  READY_FOR_SHIPMENT
+  SHIPPED
+  IN_TRANSIT
+  OUT_FOR_DELIVERY
+  DELIVERED
+  FAILED
+  RETURNED
+  CANCELLED
+}
+
+model Shipment {
+  id                 Int             @id @default(autoincrement())
+  orderId            Int             @unique
+  trackingNumber     String          @unique
+  carrier            String
+  status             ShipmentStatus  @default(PENDING)
+  shippingAddress    Json
+  estimatedDeliveryAt DateTime?
+  shippedAt          DateTime?
+  deliveredAt        DateTime?
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+
+  order   Order                  @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  history ShipmentStatusHistory[]
+
+  @@index([status])
+  @@index([carrier])
+  @@index([createdAt])
+  @@index([orderId])
+}
+
+model ShipmentStatusHistory {
+  id             Int            @id @default(autoincrement())
+  shipmentId     Int
+  previousStatus ShipmentStatus?
+  newStatus      ShipmentStatus
+  note           String?
+  changedBy      Int?
+  createdAt      DateTime       @default(now())
+
+  shipment Shipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  changedByUser User? @relation("ShipmentStatusHistoryActor", fields: [changedBy], references: [id], onDelete: SetNull)
+
+  @@index([shipmentId, createdAt])
   @@index([changedBy])
 }

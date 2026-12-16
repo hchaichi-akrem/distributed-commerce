@@ -25,10 +25,10 @@ export class ProductsService {
       minPrice,
       maxPrice,
       categoryId,
-      page = 1,
-      limit = 10,
-      sortBy = 'createdAt',
-      order = 'desc',
+      page,
+      limit,
+      sortBy,
+      order,
     } = query;
 
     const where = {

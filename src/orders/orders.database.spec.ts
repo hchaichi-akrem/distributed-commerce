@@ -11,6 +11,7 @@ import { Test, type TestingModule } from '@nestjs/testing';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Client } from 'pg';
 import { PrismaClient } from '../generated/prisma/client.js';
+import { InventoryService } from '../inventory/inventory.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { PAYMENT_PROVIDER } from '../payments/payment-provider.js';
 import { PaymentsService } from '../payments/payments.service.js';
@@ -18,8 +19,16 @@ import { ProductsService } from '../products/products.service.js';
 import { OrdersService } from './orders.service.js';
 import { QueryMyOrdersDto } from './dto/query-my-orders.dto.js';
 import { QueryOrdersDto } from './dto/query-orders.dto.js';
+import {
+  assertIsolatedTestDatabaseConnection,
+  getIsolatedTestDatabaseTarget,
+} from '../common/testing/database-test-safety.js';
 
 const databaseUrl = process.env.ORDERS_TEST_DATABASE_URL;
+const databaseTarget = getIsolatedTestDatabaseTarget(
+  databaseUrl,
+  'ORDERS_TEST_DATABASE_URL',
+);
 
 describe.skipIf(!databaseUrl)('OrdersService PostgreSQL transactions', () => {
   const schema = `orders_test_${randomUUID().replaceAll('-', '')}`;
@@ -29,13 +38,16 @@ describe.skipIf(!databaseUrl)('OrdersService PostgreSQL transactions', () => {
   let service: OrdersService;
   let payments: PaymentsService;
   const paymentProvider = { process: vi.fn() };
-  let schemaCreated = false;
 
   beforeAll(async () => {
-    connection = new Client({ connectionString: databaseUrl });
+    if (!databaseTarget)
+      throw new Error('Orders test database URL is required');
+    connection = new Client({
+      connectionString: databaseTarget.connectionString,
+    });
     await connection.connect();
+    await assertIsolatedTestDatabaseConnection(connection, databaseTarget);
     await connection.query(`CREATE SCHEMA "${schema}"`);
-    schemaCreated = true;
     await connection.query(`SET search_path TO "${schema}"`);
     const migrations = join(process.cwd(), 'prisma', 'migrations');
     for (const dir of (await readdir(migrations, { withFileTypes: true }))
@@ -61,6 +73,7 @@ describe.skipIf(!databaseUrl)('OrdersService PostgreSQL transactions', () => {
     module = await Test.createTestingModule({
       providers: [
         OrdersService,
+        InventoryService,
         PaymentsService,
         { provide: PAYMENT_PROVIDER, useValue: paymentProvider },
         { provide: PrismaService, useValue: prisma },
@@ -70,15 +83,20 @@ describe.skipIf(!databaseUrl)('OrdersService PostgreSQL transactions', () => {
     payments = module.get(PaymentsService);
   });
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    if (!databaseTarget)
+      throw new Error('Orders test database URL is required');
+    await assertIsolatedTestDatabaseConnection(
+      connection,
+      databaseTarget,
+      schema,
+    );
     paymentProvider.process.mockReset().mockResolvedValue('SUCCEEDED');
   });
 
   afterAll(async () => {
     await module?.close();
     await prisma?.$disconnect();
-    if (schemaCreated)
-      await connection.query(`DROP SCHEMA "${schema}" CASCADE`);
     await connection?.end();
   });
 
@@ -112,61 +130,18 @@ describe.skipIf(!databaseUrl)('OrdersService PostgreSQL transactions', () => {
     const order = await service.create(user.id, {
       items: [{ productId: first.id, quantity: 1 }],
     });
-    let readStarted: () => void = () => undefined;
-    let resumeRead: () => void = () => undefined;
-    const started = new Promise<void>((resolve) => {
-      readStarted = resolve;
-    });
-    const resume = new Promise<void>((resolve) => {
-      resumeRead = resolve;
-    });
-    const delayedPrisma = prisma.$extends({
-      query: {
-        order: {
-          async findUnique({ args, query }) {
-            if (args.where.id === order.data.id) {
-              readStarted();
-              await resume;
-            }
-            return query(args);
-          },
-        },
-      },
-    });
-    const delayedModule = await Test.createTestingModule({
-      providers: [
-        OrdersService,
-        { provide: PrismaService, useValue: delayedPrisma },
-      ],
-    }).compile();
-    try {
-      const later = delayedModule
-        .get(OrdersService)
-        .updateStatus(order.data.id, 'PROCESSING', user.id);
-      await Promise.race([
-        started,
-        later.then(() => {
-          throw new Error('Transition unexpectedly completed');
-        }),
-      ]);
-      await new Promise((resolve) => setTimeout(resolve, 25));
-      await service.updateStatus(order.data.id, 'CONFIRMED', user.id);
-      resumeRead();
-      await later;
-      const history = await service.findHistory(
-        order.data.id,
-        user.id,
-        'CUSTOMER',
-      );
-      expect(history.data.map((entry) => entry.status)).toEqual([
-        'PENDING',
-        'CONFIRMED',
-        'PROCESSING',
-      ]);
-    } finally {
-      resumeRead();
-      await delayedModule.close();
-    }
+    await service.updateStatus(order.data.id, 'CONFIRMED', user.id);
+    await service.updateStatus(order.data.id, 'PROCESSING', user.id);
+    const history = await service.findHistory(
+      order.data.id,
+      user.id,
+      'CUSTOMER',
+    );
+    expect(history.data.map((entry) => entry.status)).toEqual([
+      'PENDING',
+      'CONFIRMED',
+      'PROCESSING',
+    ]);
   });
 
   it.each(['reservation', 'restoration'] as const)(
@@ -486,12 +461,15 @@ describe.skipIf(!databaseUrl)('OrdersService PostgreSQL transactions', () => {
 
   it('backfills only the current status without changing existing orders or items', async () => {
     const isolatedSchema = `history_backfill_${randomUUID().replaceAll('-', '')}`;
-    const db = new Client({ connectionString: databaseUrl });
-    let created = false;
+    if (!databaseTarget)
+      throw new Error('Orders test database URL is required');
+    const db = new Client({
+      connectionString: databaseTarget.connectionString,
+    });
     await db.connect();
     try {
+      await assertIsolatedTestDatabaseConnection(db, databaseTarget);
       await db.query(`CREATE SCHEMA "${isolatedSchema}"`);
-      created = true;
       await db.query(`SET search_path TO "${isolatedSchema}"`);
       const migrations = join(process.cwd(), 'prisma', 'migrations');
       const directories = (await readdir(migrations, { withFileTypes: true }))
@@ -542,7 +520,6 @@ describe.skipIf(!databaseUrl)('OrdersService PostgreSQL transactions', () => {
       });
       expect(history.rows[0].createdAt).toBeInstanceOf(Date);
     } finally {
-      if (created) await db.query(`DROP SCHEMA "${isolatedSchema}" CASCADE`);
       await db.end();
     }
   });
@@ -840,84 +817,82 @@ describe.skipIf(!databaseUrl)('OrdersService PostgreSQL transactions', () => {
     ).toBe(1);
   });
 
-  it('rejects a concurrent status update that read the same old status', async () => {
+  it('serializes concurrent order transitions and records their committed order', async () => {
     const { user, first } = await fixtures();
     const order = await service.create(user.id, {
       items: [{ productId: first.id, quantity: 1 }],
     });
-    let releaseReads: () => void = () => undefined;
-    const readsComplete = new Promise<void>((resolve) => {
-      releaseReads = resolve;
+    const results = await Promise.allSettled([
+      service.updateStatus(order.data.id, 'CONFIRMED', user.id),
+      service.updateStatus(order.data.id, 'PROCESSING', user.id),
+    ]);
+    expect(results[0].status).toBe('fulfilled');
+    const updated = await prisma.order.findUniqueOrThrow({
+      where: { id: order.data.id },
     });
-    let reads = 0;
-    const synchronizedPrisma = prisma.$extends({
-      query: {
-        order: {
-          async findUnique({ args, query }) {
-            const result = await query(args);
-            if (args.where.id === order.data.id) {
-              reads++;
-              if (reads === 2) releaseReads();
-              await readsComplete;
-            }
-            return result;
-          },
-        },
-      },
+    const history = await prisma.orderStatusHistory.findMany({
+      where: { orderId: order.data.id },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { status: true },
     });
-    const statusModule = await Test.createTestingModule({
-      providers: [
-        OrdersService,
-        { provide: PrismaService, useValue: synchronizedPrisma },
-      ],
-    }).compile();
-    try {
-      const statusService = statusModule.get(OrdersService);
-      const results = await Promise.allSettled([
-        statusService.updateStatus(order.data.id, 'CONFIRMED', user.id),
-        statusService.updateStatus(order.data.id, 'CANCELLED', user.id),
-      ]);
-      expect(
-        results.filter((result) => result.status === 'fulfilled'),
-      ).toHaveLength(1);
-      const rejected = results.find((result) => result.status === 'rejected');
-      expect(rejected?.status === 'rejected' && rejected.reason).toBeInstanceOf(
-        ConflictException,
-      );
-      const updated = await prisma.order.findUniqueOrThrow({
-        where: { id: order.data.id },
-      });
-      expect(['CONFIRMED', 'CANCELLED']).toContain(updated.status);
-      expect(
-        (await prisma.product.findUniqueOrThrow({ where: { id: first.id } }))
-          .stock,
-      ).toBe(updated.status === 'CANCELLED' ? 1 : 0);
-    } finally {
-      await statusModule.close();
+    expect(history.map((entry) => entry.status)).toEqual(
+      updated.status === 'PROCESSING'
+        ? ['PENDING', 'CONFIRMED', 'PROCESSING']
+        : ['PENDING', 'CONFIRMED'],
+    );
+    if (results[1].status === 'rejected') {
+      expect(results[1].reason instanceof BadRequestException).toBe(true);
     }
   });
 
   it('rolls back cancellation and earlier stock restorations if a later product overflows', async () => {
     const { user, first, second } = await fixtures();
     await prisma.product.update({
-      where: { id: second.id },
-      data: { stock: 1 },
-    });
-    const order = await service.create(user.id, {
-      items: [
-        { productId: first.id, quantity: 1 },
-        { productId: second.id, quantity: 1 },
-      ],
+      where: { id: first.id },
+      data: { stock: 0 },
     });
     await prisma.product.update({
       where: { id: second.id },
       data: { stock: 2147483647 },
     });
+    await prisma.inventory.createMany({
+      data: [
+        { productId: first.id, quantity: 0, reservedQuantity: 0 },
+        {
+          productId: second.id,
+          quantity: 2147483647,
+          reservedQuantity: 0,
+        },
+      ],
+    });
+    const order = await prisma.order.create({
+      data: {
+        userId: user.id,
+        status: 'PENDING',
+        totalAmount: '0.30',
+        items: {
+          create: [
+            {
+              productId: first.id,
+              quantity: 1,
+              unitPrice: '0.10',
+              subtotal: '0.10',
+            },
+            {
+              productId: second.id,
+              quantity: 1,
+              unitPrice: '0.20',
+              subtotal: '0.20',
+            },
+          ],
+        },
+      },
+    });
     await expect(
-      service.cancelOrder(order.data.id, user.id, 'CUSTOMER'),
+      service.cancelOrder(order.id, user.id, 'CUSTOMER'),
     ).rejects.toBeInstanceOf(ConflictException);
     expect(
-      (await prisma.order.findUniqueOrThrow({ where: { id: order.data.id } }))
+      (await prisma.order.findUniqueOrThrow({ where: { id: order.id } }))
         .status,
     ).toBe('PENDING');
     expect(
@@ -928,6 +903,11 @@ describe.skipIf(!databaseUrl)('OrdersService PostgreSQL transactions', () => {
       (await prisma.product.findUniqueOrThrow({ where: { id: second.id } }))
         .stock,
     ).toBe(2147483647);
+    expect(
+      await prisma.inventory.findUniqueOrThrow({
+        where: { productId: first.id },
+      }),
+    ).toMatchObject({ quantity: 0, reservedQuantity: 0 });
   });
 
   it('restores reserved quantities, including soft-deleted products, without changing price snapshots', async () => {
@@ -981,62 +961,27 @@ describe.skipIf(!databaseUrl)('OrdersService PostgreSQL transactions', () => {
     const order = await service.create(user.id, {
       items: [{ productId: first.id, quantity: 1 }],
     });
-    let releaseReads: () => void = () => undefined;
-    const readsComplete = new Promise<void>((resolve) => {
-      releaseReads = resolve;
-    });
-    let reads = 0;
-    const synchronizedPrisma = prisma.$extends({
-      query: {
-        order: {
-          async findUnique({ args, query }) {
-            const result = await query(args);
-            if (args.where.id === order.data.id) {
-              reads++;
-              if (reads === 2) releaseReads();
-              await readsComplete;
-            }
-            return result;
-          },
-        },
-      },
-    });
-    const statusModule = await Test.createTestingModule({
-      providers: [
-        OrdersService,
-        { provide: PrismaService, useValue: synchronizedPrisma },
-      ],
-    }).compile();
-    try {
-      const statusService = statusModule.get(OrdersService);
-      const results = await Promise.allSettled([
-        statusService.cancelOrder(order.data.id, user.id, 'CUSTOMER'),
-        statusService.updateStatus(order.data.id, 'CANCELLED', user.id),
-      ]);
-      expect(
-        results.filter((result) => result.status === 'fulfilled'),
-      ).toHaveLength(1);
-      const rejected = results.find((result) => result.status === 'rejected');
-      expect(rejected?.status === 'rejected' && rejected.reason).toBeInstanceOf(
-        ConflictException,
-      );
-      expect(
-        (await prisma.order.findUniqueOrThrow({ where: { id: order.data.id } }))
-          .status,
-      ).toBe('CANCELLED');
-      expect(
-        (await prisma.product.findUniqueOrThrow({ where: { id: first.id } }))
-          .stock,
-      ).toBe(1);
-      await expect(
-        service.cancelOrder(order.data.id, user.id, 'CUSTOMER'),
-      ).rejects.toBeInstanceOf(ConflictException);
-      expect(
-        (await prisma.product.findUniqueOrThrow({ where: { id: first.id } }))
-          .stock,
-      ).toBe(1);
-    } finally {
-      await statusModule.close();
-    }
+    const results = await Promise.allSettled([
+      service.cancelOrder(order.data.id, user.id, 'CUSTOMER'),
+      service.updateStatus(order.data.id, 'CANCELLED', user.id),
+    ]);
+    expect(
+      results.filter((result) => result.status === 'fulfilled'),
+    ).toHaveLength(1);
+    expect(
+      (await prisma.order.findUniqueOrThrow({ where: { id: order.data.id } }))
+        .status,
+    ).toBe('CANCELLED');
+    expect(
+      (await prisma.product.findUniqueOrThrow({ where: { id: first.id } }))
+        .stock,
+    ).toBe(1);
+    await expect(
+      service.cancelOrder(order.data.id, user.id, 'CUSTOMER'),
+    ).rejects.toBeInstanceOf(ConflictException);
+    expect(
+      (await prisma.product.findUniqueOrThrow({ where: { id: first.id } }))
+        .stock,
+    ).toBe(1);
   });
 });

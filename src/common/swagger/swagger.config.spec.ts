@@ -36,6 +36,9 @@ import { UpdateOrderStatusDto } from '../../orders/dto/update-order-status.dto.j
 import { CreatePaymentDto } from '../../payments/dto/create-payment.dto.js';
 import { RestockDto } from '../../inventory/dto/restock.dto.js';
 import { AdjustStockDto } from '../../inventory/dto/adjust-stock.dto.js';
+import { CreateShipmentDto } from '../../shipping/dto/create-shipment.dto.js';
+import { UpdateShipmentDto } from '../../shipping/dto/update-shipment.dto.js';
+import { UpdateShipmentStatusDto } from '../../shipping/dto/update-shipment-status.dto.js';
 import { createSwaggerDocument, setupSwagger } from './swagger.config.js';
 
 describe('Swagger document and authentication boundary', () => {
@@ -150,6 +153,7 @@ describe('Swagger document and authentication boundary', () => {
       'ProductsController_findOne',
       'CategoriesController_findAll',
       'CategoriesController_findOne',
+      'ShippingController_track',
     ];
     for (const path of Object.values(document.paths)) {
       for (const method of ['get', 'post', 'patch', 'delete'] as const) {
@@ -193,6 +197,9 @@ describe('Swagger document and authentication boundary', () => {
       CreatePaymentDto,
       RestockDto,
       AdjustStockDto,
+      CreateShipmentDto,
+      UpdateShipmentDto,
+      UpdateShipmentStatusDto,
     };
     let bodies = 0;
     for (const path of Object.values(document.paths)) {
@@ -218,7 +225,7 @@ describe('Swagger document and authentication boundary', () => {
         ).toEqual([]);
       }
     }
-    expect(bodies).toBe(20);
+    expect(bodies).toBe(23);
     const loginBody = operation('/auth/login', 'post')
       .requestBody as RequestBodyObject;
     expect(loginBody.content['application/json'].example).toEqual({

@@ -51,6 +51,11 @@ describe('Business notifications integration', () => {
       findUniqueOrThrow: vi.fn(),
     },
     orderStatusHistory: { create: vi.fn() },
+    shipment: {
+      findUnique: vi.fn().mockResolvedValue(null),
+      updateMany: vi.fn(),
+    },
+    shipmentStatusHistory: { create: vi.fn() },
     payment: {
       findUnique: vi.fn(),
       create: vi.fn(),

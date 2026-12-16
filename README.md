@@ -129,11 +129,13 @@ $ pnpm exec vitest run --config vitest.config.e2e.ts test/products.e2e-spec.ts
 $ pnpm exec vitest run --config vitest.config.e2e.ts test/products.e2e-spec.ts --coverage
 ```
 
-The PostgreSQL orders transaction tests run when `ORDERS_TEST_DATABASE_URL` is
-set. Notification PostgreSQL tests similarly use `NOTIFICATIONS_TEST_DATABASE_URL`.
-Use a dedicated test database, not an application database. The tests create
-and drop a uniquely named schema and check the raw SQL search path before
-running. Without the respective variable, those tests are skipped.
+PostgreSQL integration tests require `ORDERS_TEST_DATABASE_URL`,
+`NOTIFICATIONS_TEST_DATABASE_URL`, and `SHIPPING_TEST_DATABASE_URL`. Point all
+three at a dedicated database whose name contains `test` and differs from
+`DATABASE_URL`, then run `pnpm run test:database`. The command fails if a URL is
+missing or targets the development database. Each suite validates the active
+database and isolated schema before running. Tests create unique schemas and
+leave them intact; they do not drop schemas or delete test records.
 
 The HTTP tests replace Prisma with mocks; they do not connect to a database.
 They verify the query sent to Prisma, not PostgreSQL's filtering or ordering.

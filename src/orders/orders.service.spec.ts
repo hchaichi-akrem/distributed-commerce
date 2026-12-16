@@ -29,6 +29,8 @@ describe('OrdersService', () => {
       findUniqueOrThrow: vi.fn(),
     },
     orderStatusHistory: { create: vi.fn() },
+    shipment: { findUnique: vi.fn().mockResolvedValue(null), updateMany: vi.fn() },
+    shipmentStatusHistory: { create: vi.fn() },
     payment: { findUnique: vi.fn() },
   };
   const prisma = {
@@ -193,6 +195,22 @@ describe('OrdersService', () => {
       expect(tx.order.updateMany).not.toHaveBeenCalled();
     });
 
+    it('requires shipment transitions to use the Shipping workflow', async () => {
+      tx.order.findUnique.mockResolvedValue({
+        status: OrderStatus.PROCESSING,
+        items: [],
+      });
+      tx.shipment.findUnique.mockResolvedValue({
+        status: 'PENDING',
+      });
+
+      await expect(
+        service.updateStatus(8, OrderStatus.SHIPPED, 99),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(tx.order.updateMany).not.toHaveBeenCalled();
+      expect(inventory.deductForOrder).not.toHaveBeenCalled();
+    });
+
     it('propagates a history write failure rather than returning success', async () => {
       tx.order.findUnique.mockResolvedValue({ status: 'PENDING', items: [] });
       tx.order.updateMany.mockResolvedValue({ count: 1 });
@@ -332,6 +350,62 @@ describe('OrdersService', () => {
       expect(tx.order.updateMany).not.toHaveBeenCalled();
       expect(tx.product.updateMany).not.toHaveBeenCalled();
       expect(tx.orderStatusHistory.create).not.toHaveBeenCalled();
+    });
+
+    it('cancels a pending shipment atomically with its order', async () => {
+      tx.order.findUnique.mockResolvedValue({
+        userId: 42,
+        status: OrderStatus.CONFIRMED,
+        items,
+      });
+      tx.order.updateMany.mockResolvedValue({ count: 1 });
+      tx.order.findUniqueOrThrow.mockResolvedValue(updated);
+      tx.shipment.findUnique.mockResolvedValue({
+        id: 12,
+        orderId: 8,
+        trackingNumber: 'SHP-0123456789ABCDEF',
+        status: 'READY_FOR_SHIPMENT',
+      });
+      tx.shipment.updateMany.mockResolvedValue({ count: 1 });
+      tx.shipmentStatusHistory.create.mockResolvedValue({ id: 15 });
+
+      await expect(service.cancelOrder(8, 99, 'ADMIN')).resolves.toEqual({
+        data: updated,
+      });
+      expect(tx.shipment.updateMany).toHaveBeenCalledWith({
+        where: { id: 12, status: 'READY_FOR_SHIPMENT' },
+        data: { status: 'CANCELLED' },
+      });
+      expect(tx.shipmentStatusHistory.create).toHaveBeenCalledWith({
+        data: {
+          shipmentId: 12,
+          previousStatus: 'READY_FOR_SHIPMENT',
+          newStatus: 'CANCELLED',
+          note: undefined,
+          changedBy: 99,
+        },
+        select: { id: true },
+      });
+    });
+
+    it('rejects order cancellation after shipment dispatch', async () => {
+      tx.order.findUnique.mockResolvedValue({
+        userId: 42,
+        status: OrderStatus.CONFIRMED,
+        items,
+      });
+      tx.shipment.findUnique.mockResolvedValue({
+        id: 12,
+        orderId: 8,
+        trackingNumber: 'SHP-0123456789ABCDEF',
+        status: 'SHIPPED',
+      });
+
+      await expect(
+        service.cancelOrder(8, 99, 'ADMIN'),
+      ).rejects.toBeInstanceOf(ConflictException);
+      expect(tx.order.updateMany).not.toHaveBeenCalled();
+      expect(inventory.releaseForOrder).not.toHaveBeenCalled();
     });
 
     describe('findHistory', () => {

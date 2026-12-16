@@ -19,7 +19,9 @@ import { InventoryService } from '../inventory/inventory.service.js';
 import {
   NOTIFICATION_EVENTS,
   type OrderNotificationEvent,
+  type ShipmentNotificationEvent,
 } from '../notifications/events/notification.events.js';
+import type { LowStockTransition } from '../inventory/inventory.service.js';
 
 const MAX_AMOUNT = new Prisma.Decimal('9999999999999999.99');
 const orderStatusTransitions: Record<OrderStatus, readonly OrderStatus[]> = {
@@ -78,84 +80,22 @@ export class OrdersService {
     newStatus: OrderStatus,
     changedBy: number,
   ) {
-    let lowStockTransitions: Awaited<
-      ReturnType<InventoryService['deductForOrder']>
-    > = [];
-    const data = await this.prisma.$transaction(
-      async (tx) => {
-        const current = await tx.order.findUnique({
-          where: { id: orderId },
-          select: { status: true, items: { select: cancellationItemsSelect } },
-        });
-        if (!current) {
-          throw new NotFoundException(`Order with ID ${orderId} not found`);
-        }
-        if (!orderStatusTransitions[current.status].includes(newStatus)) {
-          throw new BadRequestException(
-            `Cannot change order status from ${current.status} to ${newStatus}`,
-          );
-        }
-
-        await lockOrder(tx, orderId);
-        const updated = await tx.order.updateMany({
-          where: { id: orderId, status: current.status },
-          data: { status: newStatus },
-        });
-        if (updated.count !== 1) {
-          throw new ConflictException('Order status changed concurrently');
-        }
-        if (newStatus === OrderStatus.CANCELLED) {
-          await this.ensureNotPaid(tx, orderId);
-          if (this.inventoryService) {
-            const released = await this.inventoryService.releaseForOrder(
-              tx,
-              orderId,
-              changedBy,
-            );
-            if (released === 0) {
-              await this.inventoryService.restockLegacyCancelledOrder(
-                tx,
-                orderId,
-                current.items,
-                changedBy,
-              );
-            }
-          } else {
-            throw new ConflictException(
-              'Inventory service is required to cancel an order',
-            );
-          }
-        } else if (newStatus === OrderStatus.SHIPPED) {
-          if (this.inventoryService) {
-            const result = await this.inventoryService.deductForOrder(
-              tx,
-              orderId,
-              changedBy,
-            );
-            if (Array.isArray(result)) lowStockTransitions = result;
-          }
-        }
-        await tx.orderStatusHistory.create({
-          data: { orderId, status: newStatus, changedBy },
-        });
-        return tx.order.findUniqueOrThrow({
-          where: { id: orderId },
-          select: orderStatusSelect,
-        });
-      },
+    const result = await this.prisma.$transaction(
+      (tx) => this.updateStatusInTransaction(tx, orderId, newStatus, changedBy),
       { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
     );
-    if (newStatus !== OrderStatus.PROCESSING) {
-      await this.emitOrderEvent({
-        orderId: data.id,
-        userId: data.userId,
-        status: newStatus,
+    await this.publishStatusChange(result.data, newStatus, result.lowStockTransitions);
+    if (result.shipment) {
+      await this.emitShipmentEvent({
+        shipmentId: result.shipment.id,
+        historyId: result.shipment.historyId,
+        orderId: result.shipment.orderId,
+        userId: result.data.userId,
+        status: OrderStatus.CANCELLED,
+        trackingNumber: result.shipment.trackingNumber,
       });
     }
-    if (lowStockTransitions.length > 0) {
-      await this.inventoryService?.emitLowStockTransitions(lowStockTransitions);
-    }
-    return { data };
+    return { data: result.data };
   }
 
   async cancelOrder(
@@ -163,83 +103,49 @@ export class OrdersService {
     currentUserId: number,
     currentUserRole: UserRole,
   ) {
-    const data = await this.prisma.$transaction(
-      async (tx) => {
-        const order = await tx.order.findUnique({
-          where: { id: orderId },
-          select: {
-            userId: true,
-            status: true,
-            items: { select: cancellationItemsSelect },
-          },
-        });
-        if (!order) {
-          throw new NotFoundException(`Order with ID ${orderId} not found`);
-        }
-        if (
-          currentUserRole !== UserRole.ADMIN &&
-          (currentUserRole !== UserRole.CUSTOMER ||
-            order.userId !== currentUserId)
-        ) {
-          throw new ForbiddenException(
-            'You do not have permission to access this resource',
-          );
-        }
-        const cancellable =
-          order.status === OrderStatus.PENDING ||
-          (currentUserRole === UserRole.ADMIN &&
-            order.status === OrderStatus.CONFIRMED);
-        if (!cancellable) {
-          throw new ConflictException('Order is no longer cancellable');
-        }
-        await lockOrder(tx, orderId);
-        const updated = await tx.order.updateMany({
-          where: { id: orderId, status: order.status },
-          data: { status: OrderStatus.CANCELLED },
-        });
-        if (updated.count !== 1) {
-          throw new ConflictException('Order status changed concurrently');
-        }
-        await this.ensureNotPaid(tx, orderId);
-        if (this.inventoryService) {
-          const released = await this.inventoryService.releaseForOrder(
-            tx,
-            orderId,
-            currentUserId,
-          );
-          if (released === 0) {
-            await this.inventoryService.restockLegacyCancelledOrder(
-              tx,
-              orderId,
-              order.items,
-              currentUserId,
-            );
-          }
-        } else {
-          throw new ConflictException(
-            'Inventory service is required to cancel an order',
-          );
-        }
-        await tx.orderStatusHistory.create({
-          data: {
-            orderId,
-            status: OrderStatus.CANCELLED,
-            changedBy: currentUserId,
-          },
-        });
-        return tx.order.findUniqueOrThrow({
-          where: { id: orderId },
-          select: orderStatusSelect,
-        });
-      },
+    const result = await this.prisma.$transaction(
+      (tx) =>
+        this.cancelOrderInTransaction(
+          tx,
+          orderId,
+          currentUserId,
+          currentUserRole,
+        ),
       { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
     );
-    await this.emitOrderEvent({
-      orderId: data.id,
-      userId: data.userId,
-      status: 'CANCELLED',
-    });
-    return { data };
+    await this.publishStatusChange(
+      result.data,
+      OrderStatus.CANCELLED,
+      result.lowStockTransitions,
+    );
+    if (result.shipment) {
+      await this.emitShipmentEvent({
+        shipmentId: result.shipment.id,
+        historyId: result.shipment.historyId,
+        orderId: result.shipment.orderId,
+        userId: result.data.userId,
+        status: OrderStatus.CANCELLED,
+        trackingNumber: result.shipment.trackingNumber,
+      });
+    }
+    return { data: result.data };
+  }
+
+  async publishStatusChange(
+    data: { id: number; userId: number },
+    status: OrderStatus,
+    lowStockTransitions: LowStockTransition[] = [],
+  ): Promise<void> {
+    if (status !== OrderStatus.PROCESSING) {
+      await this.emitOrderEvent({
+        orderId: data.id,
+        userId: data.userId,
+        status,
+      });
+    }
+    if (lowStockTransitions.length > 0) {
+      await this.inventoryService?.emitLowStockTransitions(lowStockTransitions);
+    }
   }
 
   private async emitOrderEvent(event: OrderNotificationEvent): Promise<void> {
@@ -252,6 +158,230 @@ export class OrdersService {
     } catch (error: unknown) {
       this.logger.error(
         `Order notification failed for order ${event.orderId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
+
+  async updateStatusInTransaction(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    newStatus: OrderStatus,
+    changedBy: number,
+    fromShipment = false,
+  ) {
+    let lowStockTransitions: Awaited<
+      ReturnType<InventoryService['deductForOrder']>
+    > = [];
+    await lockOrder(tx, orderId);
+    const current = await tx.order.findUnique({
+      where: { id: orderId },
+      select: { status: true, items: { select: cancellationItemsSelect } },
+    });
+    if (!current) {
+      throw new NotFoundException(`Order with ID ${orderId} not found`);
+    }
+    if (!orderStatusTransitions[current.status].includes(newStatus)) {
+      throw new BadRequestException(
+        `Cannot change order status from ${current.status} to ${newStatus}`,
+      );
+    }
+    if (newStatus === OrderStatus.CANCELLED) {
+      return this.cancelOrderInTransaction(
+        tx,
+        orderId,
+        changedBy,
+        UserRole.ADMIN,
+      );
+    }
+
+    if (
+      newStatus === OrderStatus.SHIPPED ||
+      newStatus === OrderStatus.DELIVERED
+    ) {
+      const shipment = await tx.shipment.findUnique({
+        where: { orderId },
+        select: { status: true },
+      });
+      if (shipment && !fromShipment) {
+        throw new ConflictException(
+          'Order shipment status must be changed through the Shipping API',
+        );
+      }
+      if (fromShipment) {
+        const requiredShipmentStatus =
+          newStatus === OrderStatus.SHIPPED
+            ? 'READY_FOR_SHIPMENT'
+            : 'OUT_FOR_DELIVERY';
+        if (shipment?.status !== requiredShipmentStatus) {
+          throw new ConflictException(
+            `Shipment must be ${requiredShipmentStatus} before changing the order status`,
+          );
+        }
+      }
+    }
+    const updated = await tx.order.updateMany({
+      where: { id: orderId, status: current.status },
+      data: { status: newStatus },
+    });
+    if (updated.count !== 1) {
+      throw new ConflictException('Order status changed concurrently');
+    }
+    if (newStatus === OrderStatus.SHIPPED) {
+      if (this.inventoryService) {
+        const result = await this.inventoryService.deductForOrder(
+          tx,
+          orderId,
+          changedBy,
+        );
+        if (Array.isArray(result)) lowStockTransitions = result;
+      }
+    }
+    await tx.orderStatusHistory.create({
+      data: { orderId, status: newStatus, changedBy },
+    });
+    const data = await tx.order.findUniqueOrThrow({
+      where: { id: orderId },
+      select: orderStatusSelect,
+    });
+    return { data, lowStockTransitions, shipment: undefined };
+  }
+
+  async cancelOrderInTransaction(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    currentUserId: number,
+    currentUserRole: UserRole,
+    shipmentNote?: string,
+  ) {
+    await lockOrder(tx, orderId);
+    const order = await tx.order.findUnique({
+      where: { id: orderId },
+      select: {
+        userId: true,
+        status: true,
+        items: { select: cancellationItemsSelect },
+      },
+    });
+    if (!order) {
+      throw new NotFoundException(`Order with ID ${orderId} not found`);
+    }
+    if (
+      currentUserRole !== UserRole.ADMIN &&
+      (currentUserRole !== UserRole.CUSTOMER ||
+        order.userId !== currentUserId)
+    ) {
+      throw new ForbiddenException(
+        'You do not have permission to access this resource',
+      );
+    }
+    const cancellable =
+      order.status === OrderStatus.PENDING ||
+      (currentUserRole === UserRole.ADMIN &&
+        order.status === OrderStatus.CONFIRMED);
+    if (!cancellable) {
+      throw new ConflictException('Order is no longer cancellable');
+    }
+
+    await tx.$queryRaw<Array<{ id: number }>>`
+      SELECT "id" FROM "Shipment" WHERE "orderId" = ${orderId} FOR UPDATE
+    `;
+    const shipment = await tx.shipment.findUnique({
+      where: { orderId },
+      select: { id: true, orderId: true, trackingNumber: true, status: true },
+    });
+    if (
+      shipment &&
+      shipment.status !== 'PENDING' &&
+      shipment.status !== 'READY_FOR_SHIPMENT'
+    ) {
+      throw new ConflictException(
+        'Order cannot be cancelled after its shipment has been dispatched',
+      );
+    }
+
+    const updated = await tx.order.updateMany({
+      where: { id: orderId, status: order.status },
+      data: { status: OrderStatus.CANCELLED },
+    });
+    if (updated.count !== 1) {
+      throw new ConflictException('Order status changed concurrently');
+    }
+    await this.ensureNotPaid(tx, orderId);
+    if (!this.inventoryService) {
+      throw new ConflictException(
+        'Inventory service is required to cancel an order',
+      );
+    }
+    const released = await this.inventoryService.releaseForOrder(
+      tx,
+      orderId,
+      currentUserId,
+    );
+    if (released === 0) {
+      await this.inventoryService.restockLegacyCancelledOrder(
+        tx,
+        orderId,
+        order.items,
+        currentUserId,
+      );
+    }
+    await tx.orderStatusHistory.create({
+      data: {
+        orderId,
+        status: OrderStatus.CANCELLED,
+        changedBy: currentUserId,
+      },
+    });
+
+    let cancelledShipment:
+      | { id: number; orderId: number; trackingNumber: string; historyId: number }
+      | undefined;
+    if (shipment) {
+      const shipmentUpdated = await tx.shipment.updateMany({
+        where: { id: shipment.id, status: shipment.status },
+        data: { status: 'CANCELLED' },
+      });
+      if (shipmentUpdated.count !== 1) {
+        throw new ConflictException('Shipment status changed concurrently');
+      }
+      const history = await tx.shipmentStatusHistory.create({
+        data: {
+          shipmentId: shipment.id,
+          previousStatus: shipment.status,
+          newStatus: 'CANCELLED',
+          note: shipmentNote,
+          changedBy: currentUserId,
+        },
+        select: { id: true },
+      });
+      cancelledShipment = {
+        id: shipment.id,
+        orderId: shipment.orderId,
+        trackingNumber: shipment.trackingNumber,
+        historyId: history.id,
+      };
+    }
+    const data = await tx.order.findUniqueOrThrow({
+      where: { id: orderId },
+      select: orderStatusSelect,
+    });
+    return { data, lowStockTransitions: [], shipment: cancelledShipment };
+  }
+
+  private async emitShipmentEvent(
+    event: ShipmentNotificationEvent,
+  ): Promise<void> {
+    if (!this.eventEmitter) return;
+    try {
+      await this.eventEmitter.emitAsync(
+        NOTIFICATION_EVENTS.SHIPMENT_STATUS_CHANGED,
+        event,
+      );
+    } catch (error: unknown) {
+      this.logger.error(
+        `Shipment notification failed for shipment ${event.shipmentId}: ${
           error instanceof Error ? error.message : String(error)
         }`,
       );
@@ -391,95 +521,124 @@ export class OrdersService {
     let lowStockTransitions: Awaited<
       ReturnType<InventoryService['reserveForOrder']>
     > = [];
-    const data = await this.prisma.$transaction(async (tx) => {
-      let totalAmount = new Prisma.Decimal(0);
-      const items: {
-        productId: number;
-        quantity: number;
-        unitPrice: Prisma.Decimal;
-        subtotal: Prisma.Decimal;
-      }[] = [];
+    const createOrder = () =>
+      this.prisma.$transaction(
+        async (tx) => {
+          let totalAmount = new Prisma.Decimal(0);
+          const items: {
+            productId: number;
+            quantity: number;
+            unitPrice: Prisma.Decimal;
+            subtotal: Prisma.Decimal;
+          }[] = [];
 
-      // Acquire row locks in a consistent order to avoid cross-order deadlocks.
-      for (const item of [...dto.items].sort(
-        (a, b) => a.productId - b.productId,
-      )) {
-        if (!this.inventoryService) {
-          throw new ConflictException(
-            'Inventory service is required to create an order',
-          );
-        }
-        const product = await tx.product.findUniqueOrThrow({
-          where: { id: item.productId },
-          select: { price: true, isActive: true, deletedAt: true },
-        });
-        if (product.deletedAt !== undefined && product.deletedAt) {
-          throw new NotFoundException(
-            `Product with ID ${item.productId} not found`,
-          );
-        }
-        if (product.isActive !== undefined && !product.isActive) {
-          throw new BadRequestException(
-            `Product with ID ${item.productId} is inactive`,
-          );
-        }
-        const subtotal = product.price.mul(item.quantity);
-        totalAmount = totalAmount.add(subtotal);
-        if (
-          subtotal.greaterThan(MAX_AMOUNT) ||
-          totalAmount.greaterThan(MAX_AMOUNT)
-        ) {
-          throw new BadRequestException(
-            'Order amount exceeds the supported limit',
-          );
-        }
-        items.push({
-          productId: item.productId,
-          quantity: item.quantity,
-          unitPrice: product.price,
-          subtotal,
-        });
-      }
+          // Acquire row locks in a consistent order to avoid cross-order deadlocks.
+          for (const item of [...dto.items].sort(
+            (a, b) => a.productId - b.productId,
+          )) {
+            if (!this.inventoryService) {
+              throw new ConflictException(
+                'Inventory service is required to create an order',
+              );
+            }
+            await tx.$queryRaw<Array<{ id: number }>>`
+              SELECT "id" FROM "Product" WHERE "id" = ${item.productId} FOR UPDATE
+            `;
+            const product = await tx.product.findUniqueOrThrow({
+              where: { id: item.productId },
+              select: { price: true, isActive: true, deletedAt: true },
+            });
+            if (product.deletedAt !== undefined && product.deletedAt) {
+              throw new NotFoundException(
+                `Product with ID ${item.productId} not found`,
+              );
+            }
+            if (product.isActive !== undefined && !product.isActive) {
+              throw new BadRequestException(
+                `Product with ID ${item.productId} is inactive`,
+              );
+            }
+            const subtotal = product.price.mul(item.quantity);
+            totalAmount = totalAmount.add(subtotal);
+            if (
+              subtotal.greaterThan(MAX_AMOUNT) ||
+              totalAmount.greaterThan(MAX_AMOUNT)
+            ) {
+              throw new BadRequestException(
+                'Order amount exceeds the supported limit',
+              );
+            }
+            items.push({
+              productId: item.productId,
+              quantity: item.quantity,
+              unitPrice: product.price,
+              subtotal,
+            });
+          }
 
-      const order = await tx.order.create({
-        data: {
-          userId,
-          status: OrderStatus.PENDING,
-          totalAmount,
-          items: { create: items },
-          statusHistory: {
-            create: { status: OrderStatus.PENDING, changedBy: userId },
-          },
-        },
-        select: {
-          id: true,
-          userId: true,
-          status: true,
-          totalAmount: true,
-          createdAt: true,
-          updatedAt: true,
-          items: {
+          const order = await tx.order.create({
+            data: {
+              userId,
+              status: OrderStatus.PENDING,
+              totalAmount,
+              items: { create: items },
+              statusHistory: {
+                create: { status: OrderStatus.PENDING, changedBy: userId },
+              },
+            },
             select: {
               id: true,
-              productId: true,
-              quantity: true,
-              unitPrice: true,
-              subtotal: true,
+              userId: true,
+              status: true,
+              totalAmount: true,
+              createdAt: true,
+              updatedAt: true,
+              items: {
+                select: {
+                  id: true,
+                  productId: true,
+                  quantity: true,
+                  unitPrice: true,
+                  subtotal: true,
+                },
+              },
             },
-          },
+          });
+          if (this.inventoryService) {
+            const result = await this.inventoryService.reserveForOrder(
+              tx,
+              order.id,
+              dto.items,
+              userId,
+            );
+            if (Array.isArray(result)) lowStockTransitions = result;
+          }
+          return order;
         },
-      });
-      if (this.inventoryService) {
-        const result = await this.inventoryService.reserveForOrder(
-          tx,
-          order.id,
-          dto.items,
-          userId,
-        );
-        if (Array.isArray(result)) lowStockTransitions = result;
+        { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
+      );
+    let data: Awaited<ReturnType<typeof createOrder>> | undefined;
+    const maxAttempts = 3;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      lowStockTransitions = [];
+      try {
+        data = await createOrder();
+        break;
+      } catch (error) {
+        const retryable =
+          error instanceof Prisma.PrismaClientKnownRequestError &&
+          error.code === 'P2034';
+        if (!retryable) throw error;
+        if (attempt === maxAttempts - 1) {
+          throw new ConflictException(
+            'Order creation conflicted with concurrent stock updates; retry the request',
+          );
+        }
       }
-      return order;
-    });
+    }
+    if (!data) {
+      throw new ConflictException('Order creation did not complete');
+    }
 
     await this.emitOrderEvent({
       orderId: data.id,

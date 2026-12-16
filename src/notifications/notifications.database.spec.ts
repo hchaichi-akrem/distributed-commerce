@@ -15,8 +15,16 @@ import { ProductsService } from '../products/products.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { NOTIFICATION_EVENTS } from './events/notification.events.js';
 import { NotificationsService } from './notifications.service.js';
+import {
+  assertIsolatedTestDatabaseConnection,
+  getIsolatedTestDatabaseTarget,
+} from '../common/testing/database-test-safety.js';
 
 const databaseUrl = process.env.NOTIFICATIONS_TEST_DATABASE_URL;
+const databaseTarget = getIsolatedTestDatabaseTarget(
+  databaseUrl,
+  'NOTIFICATIONS_TEST_DATABASE_URL',
+);
 
 describe.skipIf(!databaseUrl)('Notifications PostgreSQL integration', () => {
   const schema = `notifications_test_${randomUUID().replaceAll('-', '')}`;
@@ -29,15 +37,18 @@ describe.skipIf(!databaseUrl)('Notifications PostgreSQL integration', () => {
   let products: ProductsService;
   let notifications: NotificationsService;
   let emitter: EventEmitter2;
-  let createdSchema = false;
   const provider = { process: vi.fn() };
 
   beforeAll(async () => {
     vi.stubEnv('JWT_SECRET', 'notifications-database-test-secret');
-    connection = new Client({ connectionString: databaseUrl });
+    if (!databaseTarget)
+      throw new Error('Notifications test database URL is required');
+    connection = new Client({
+      connectionString: databaseTarget.connectionString,
+    });
     await connection.connect();
+    await assertIsolatedTestDatabaseConnection(connection, databaseTarget);
     await connection.query(`CREATE SCHEMA "${schema}"`);
-    createdSchema = true;
     await connection.query(`SET search_path TO "${schema}"`);
     const migrations = join(process.cwd(), 'prisma', 'migrations');
     for (const dir of (await readdir(migrations, { withFileTypes: true }))
@@ -76,11 +87,19 @@ describe.skipIf(!databaseUrl)('Notifications PostgreSQL integration', () => {
     emitter = module.get(EventEmitter2);
   });
 
+  beforeEach(async () => {
+    if (!databaseTarget)
+      throw new Error('Notifications test database URL is required');
+    await assertIsolatedTestDatabaseConnection(
+      connection,
+      databaseTarget,
+      schema,
+    );
+  });
+
   afterAll(async () => {
     await module?.close();
     await prisma?.$disconnect();
-    if (createdSchema)
-      await connection.query(`DROP SCHEMA "${schema}" CASCADE`);
     await connection?.end();
     vi.unstubAllEnvs();
   });

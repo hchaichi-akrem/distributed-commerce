@@ -14,6 +14,7 @@ import { PaymentsModule } from './payments/payments.module.js';
 import { InventoryModule } from './inventory/inventory.module.js';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { NotificationsModule } from './notifications/notifications.module.js';
+import { ShippingModule } from './shipping/shipping.module.js';
 
 @Module({
   imports: [
@@ -27,6 +28,7 @@ import { NotificationsModule } from './notifications/notifications.module.js';
     PaymentsModule,
     InventoryModule,
     NotificationsModule,
+    ShippingModule,
   ],
   controllers: [AppController],
   providers: [
